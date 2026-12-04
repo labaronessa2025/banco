@@ -2,7 +2,7 @@
 // Confine di riservatezza: qui non si mostrano mai prezzi, importi, totali, telefono o indirizzo; si usano solo
 // i campi di vistaDipendente (numero, nome, modalità, fascia, note, righe) anche quando l'ordine arriva dal titolare.
 // I testi del server e dei clienti entrano solo come testo (textContent), mai come HTML.
-import { pesoDaConfermare, pesoDaTesto, quantitaTesto } from "./api.js";
+import { pesoDaConfermare, pesoDaTesto, quantitaRigaTesto, quantitaTesto } from "./api.js";
 
 // ------------------------------------------------------------------ attrezzi DOM (usati anche da banco.js)
 const PROPRIETA = new Set(["value", "disabled", "checked", "hidden", "maxLength"]);
@@ -126,12 +126,15 @@ export function quandoTesto(o, oggi) {
 const fatta = (r) => r.esito !== "da_fare";
 const UNITA_DOMANDA = { kg: "Peso in kg", pezzo: "Quanti pezzi", mazzo: "Quanti mazzi", vaschetta: "Quante vaschette", busta: "Quante buste", bicchiere: "Quanti bicchieri" };
 
-/** "chiesti 2 kg", "chiesto 1 mazzo", "chiesta 1 vaschetta" come nell'anteprima. */
+/**
+ * "chiesti 2 kg", "chiesto 1 mazzo", "chiesta 1 vaschetta" come nell'anteprima; per le righe a pezzi pagate al kg
+ * "chiesti 2 pezzi (circa 4,4 kg)".
+ */
 function chiestoTesto(r) {
   const femminile = r.unita === "vaschetta" || r.unita === "busta";
-  const uno = r.qtaMilli <= 1000;
+  const uno = r.pezzi ? r.pezzi === 1 : r.qtaMilli <= 1000;
   const parola = femminile ? (uno ? "chiesta" : "chieste") : (uno ? "chiesto" : "chiesti");
-  return `${parola} ${quantitaTesto(r.qtaMilli, r.unita)}`;
+  return `${parola} ${quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi)}`;
 }
 
 /** Valore iniziale del campo: la quantità chiesta, scritta all'italiana. */
@@ -185,10 +188,12 @@ export function apriPreparazione(ctx, ordine, azioni) {
     if (r.esito === "pronta" || r.esito === "sostituita") cls += " ok";
     if (r.esito === "mancante") cls += " manca";
     if (aperta) cls += " ora";
-    const titolo = r.esito === "mancante" ? `${r.nome}: manca`
-      : r.esito === "sostituita" ? `${r.nome} → ${r.sostitutoNome ?? "sostituto"}`
-      : r.nome;
-    const dettagli = [chiestoTesto(r)];
+    // riga a pezzi pagata al kg: «Ananas — 2 pezzi (circa 4,4 kg)», e si pesa in kg
+    const nome = r.pezzi ? `${r.nome} — ${quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi)}` : r.nome;
+    const titolo = r.esito === "mancante" ? `${nome}: manca`
+      : r.esito === "sostituita" ? `${nome} → ${r.sostitutoNome ?? "sostituto"}`
+      : nome;
+    const dettagli = [r.pezzi ? "si pesa: scriva il peso vero in kg" : chiestoTesto(r)];
     if (r.nota) dettagli.push(r.nota);
     dettagli.push(r.accettaSostituzione ? "accetta un sostituto" : "nessun sostituto");
     let peso;
@@ -232,7 +237,9 @@ export function apriPreparazione(ctx, ordine, azioni) {
       inputmode: r.unita === "kg" ? "decimal" : "numeric",
       autocomplete: "off",
       enterkeyhint: "done",
-      value: r.qtaRealeMilli != null && r.esito === "pronta" ? testoQta(r.qtaRealeMilli) : testoQta(r.qtaMilli),
+      // riga a pezzi: il campo parte vuoto, così non si incassa la stima senza aver pesato
+      value: r.qtaRealeMilli != null && r.esito === "pronta" ? testoQta(r.qtaRealeMilli) : (r.pezzi ? "" : testoQta(r.qtaMilli)),
+      placeholder: r.pezzi ? "peso sulla bilancia" : "",
       onkeydown: (e) => { if (e.key === "Enter") segnaPronta(); },
     });
     const errore = h("p", { class: "errore-box", hidden: true });
@@ -240,7 +247,9 @@ export function apriPreparazione(ctx, ordine, azioni) {
       const q = pesoDaTesto(campo.value, r.unita);
       if (q === null) {
         errore.hidden = false;
-        errore.textContent = r.unita === "kg"
+        errore.textContent = r.pezzi && !campo.value.trim()
+          ? "Pesi i pezzi e scriva il peso vero in kg, per esempio 4,35."
+          : r.unita === "kg"
           ? "Scriva il peso in kg, per esempio 1,25 (massimo 60)."
           : "Scriva un numero intero, per esempio 2 (massimo 60).";
         return;
@@ -255,7 +264,7 @@ export function apriPreparazione(ctx, ordine, azioni) {
       await invia({ riga: r.id, esito: "pronta", qtaRealeMilli: q });
     }
     return h("div", { class: "lavora" },
-      h("label", { for: id }, UNITA_DOMANDA[r.unita] ?? "Quantità"),
+      h("label", { for: id }, r.pezzi ? (r.pezzi === 1 ? "Peso vero in kg del pezzo" : `Peso vero in kg dei ${r.pezzi} pezzi`) : (UNITA_DOMANDA[r.unita] ?? "Quantità")),
       h("div", { class: "fila" },
         campo,
         h("button", { class: "pill lime", disabled: P.invio, onclick: segnaPronta }, "Pronta"),

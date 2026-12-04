@@ -6,15 +6,21 @@
 import {
   BASE_PRODUZIONE,
   centDaTesto,
+  chiusiDelGiorno,
   codiceRifiutato,
   consegnaTesto,
   crea,
   creaDepositoCodice,
+  dettaglioOrdine,
   formatoPrezzo,
+  giornoStorico,
+  grammiDaTesto,
+  kgCirca,
   negozioIniziale,
   nomeBreve,
   prezzo99,
   prezzoTesto,
+  primoGiornoStorico,
   risolviCodice,
   ruoloDaRisposta,
   UNITA_PREZZO,
@@ -271,7 +277,10 @@ function statoIniziale() {
     mod: null, // { id, testo } prezzo in modifica
     pausaTesto: null,
     chiusureTesto: null, // date di chiusura in modifica (testo del campo)
-    cli: { q: "", elenco: null, scelto: null, codice: null, errore: null },
+    cli: { q: "", elenco: null, scelto: null, codice: null, errore: null, ordini: null, erroreOrdini: null },
+    // «Fatti» di un giorno passato: giorno null = oggi (allora valgono gli ordini del giro dei 30 secondi)
+    storico: { giorno: null, ordini: null, errore: null },
+    aperto: null, // id dell'ordine chiuso di cui si guarda il dettaglio (Fatti o scheda del cliente)
     prep: false,
   };
 }
@@ -335,10 +344,11 @@ async function cambiaTab(id) {
   T.tab = id;
   T.conferma = null;
   T.mod = null;
+  T.aperto = null;
   disegna();
   window.scrollTo(0, 0);
   if (id === "oggi") await Promise.all([caricaOggi(), caricaOrdini()]);
-  if (id === "ordini") await caricaOrdini();
+  if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico()]);
   if (id === "prodotti" && !T.prodotti) await caricaProdotti();
   if (T.tab === id && !occupato(main)) disegna();
 }
@@ -461,21 +471,112 @@ async function salvaPausa(pausa, messaggio) {
 
 // ------------------------------------------------------------------ Ordini
 function ordini() {
-  const conta = (stati) => T.ordini.filter((o) => stati.includes(o.stato)).length;
+  const oggiData = T.oggi?.data ?? oggiRoma();
+  const giorno = T.storico.giorno ?? oggiData;
+  const passato = giorno !== oggiData;
+  const fatti = () => chiusiDelGiorno(passato ? T.storico.ordini ?? [] : T.ordini, giorno, oggiData);
+  const conta = (id) => id === "fatti" ? fatti().length : T.ordini.filter((o) => SEGMENTI[id].includes(o.stato)).length;
   const seg = (id, nome) =>
-    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; disegna(); } },
-      `${nome} · ${conta(SEGMENTI[id])}`);
-  const elenco = T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
+    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.aperto = null; disegna(); } },
+      `${nome} · ${conta(id)}`);
+  const elenco = T.seg === "fatti" ? fatti() : T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
   const vuoto = { prep: "Nessun ordine da preparare.", giro: "Nessun ordine pronto o in giro.", fatti: "Nessun ordine chiuso oggi." };
+  let corpo;
+  if (T.seg === "fatti" && passato && T.storico.errore) corpo = h("p", { class: "errore-box" }, T.storico.errore);
+  else if (T.seg === "fatti" && passato && !T.storico.ordini) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
+  else if (elenco.length) corpo = elenco.map(schedaOrdine);
+  else if (T.seg === "fatti" && passato) corpo = h("p", { class: "vuoto-msg" }, `Nessun ordine chiuso ${giornoTesto(giorno)}.`);
+  else corpo = h("p", { class: "vuoto-msg" }, `${vuoto[T.seg]} L'elenco si aggiorna da solo.`);
   return [
     testa("Ordini", () => cambiaTab("oggi")),
     h("div", { class: "seg", role: "group", "aria-label": "Gruppi di ordini" }, seg("prep", "Da preparare"), seg("giro", "Giro"), seg("fatti", "Fatti")),
     h("section", { class: "foglio" },
       h("div", { class: "dentro" },
-        elenco.length ? elenco.map(schedaOrdine) : h("p", { class: "vuoto-msg" }, `${vuoto[T.seg]} L'elenco si aggiorna da solo.`),
+        T.seg === "fatti" ? sceltaGiorno(giorno, oggiData) : null,
+        corpo,
       ),
     ),
   ];
+}
+
+/** Selettore del giorno del segmento «Fatti»: oggi di default, al massimo 365 giorni indietro. */
+function sceltaGiorno(giorno, oggiData) {
+  return h("div", { class: "giorno-storico" },
+    h("label", { for: "giorno-fatti" }, "Giorno"),
+    h("input", {
+      id: "giorno-fatti",
+      type: "date",
+      value: giorno,
+      min: primoGiornoStorico(oggiData),
+      max: oggiData,
+      onchange: (e) => scegliGiorno(e.target.value, oggiData),
+    }),
+    giorno !== oggiData ? h("button", { class: "pill chiara", onclick: () => scegliGiorno(oggiData, oggiData) }, "Oggi") : null,
+  );
+}
+
+async function scegliGiorno(testo, oggiData) {
+  const g = giornoStorico(testo, oggiData);
+  if (!g) {
+    toast("Scelga un giorno fra oggi e un anno fa.");
+    disegna();
+    return;
+  }
+  T.aperto = null;
+  T.conferma = null;
+  T.storico = { giorno: g === oggiData ? null : g, ordini: null, errore: null };
+  disegna();
+  if (g !== oggiData) await caricaStorico();
+}
+
+/** Ordini del giorno passato scelto in «Fatti» (la rotta del giro, con la data). */
+async function caricaStorico() {
+  const g = T.storico.giorno;
+  if (!g) return;
+  const r = await api.ordini(g);
+  if (T.storico.giorno !== g) return; // nel frattempo ha scelto un altro giorno
+  T.storico = r.ok ? { giorno: g, ordini: r.dati.ordini, errore: null } : { giorno: g, ordini: null, errore: r.errore };
+  if (T.tab === "ordini" && !T.prep && !occupato(main)) disegna();
+}
+
+/** Etichetta dello stato di un ordine, come la vede il titolare. */
+function etichettaStato(o) {
+  if (o.stato === "consegnato") return o.modalita === "ritiro" ? "Ritirato" : "Consegnato";
+  return ETICHETTA[o.stato] ?? o.stato;
+}
+const classeStato = (o) => o.stato === "annullato" ? "stato-et grigio" : DA_PREPARARE.includes(o.stato) ? "stato-et giallo" : "stato-et";
+
+/**
+ * Dettaglio di un ordine chiuso (solo titolare e supervisore): righe con chiesto, reale, esito e importo; consegna, totale
+ * finale e incasso. Solo testo: nomi di prodotti e sostituti entrano con textContent.
+ */
+function dettaglio(o) {
+  const det = dettaglioOrdine(o);
+  const soldi = (c) => c === null ? "—" : formatoPrezzo(c);
+  return h("div", { class: "dett", role: "region", "aria-label": `Dettaglio dell'ordine n. ${o.numero}` },
+    h("ul", {},
+      det.righe.map((r) =>
+        h("li", { class: r.esito === "Mancante" || r.esito === "Non preparata" ? "manca" : "" },
+          h("div", { class: "r1" }, h("strong", {}, r.nome), h("b", {}, soldi(r.importoCent))),
+          h("span", {}, [`chiesto ${r.chiesto}`, r.reale ? `vero ${r.reale}` : null].filter(Boolean).join(" · ")),
+          h("em", {}, r.esito),
+        )
+      ),
+    ),
+    o.modalita === "consegna" ? h("div", { class: "fila-dett" }, h("span", {}, "Consegna"), h("b", {}, soldi(det.consegnaCent))) : null,
+    h("div", { class: "fila-dett tot-dett" }, h("span", {}, "Totale finale"), h("b", {}, soldi(det.totaleFinaleCent))),
+    h("p", { class: "inc-dett" }, det.incasso),
+  );
+}
+
+/** Pulsante che apre o chiude il dettaglio di un ordine chiuso. */
+function tastoDettaglio(o) {
+  const aperto = T.aperto === o.id;
+  return h("button", {
+    class: "pill chiara",
+    "aria-expanded": aperto ? "true" : "false",
+    onclick: () => { T.aperto = aperto ? null : o.id; disegna(); },
+  }, aperto ? "Chiuda il dettaglio" : "Dettaglio");
 }
 
 function puoIncassare(o) {
@@ -490,9 +591,8 @@ function schedaOrdine(o) {
   if (o.modalita === "consegna" && (o.indirizzo || o.comune)) info.push([o.indirizzo, o.comune].filter(Boolean).join(", "));
   info.push(o.pagamento === "pos" ? "paga con POS" : "paga in contanti");
 
-  let etichetta = ETICHETTA[o.stato] ?? o.stato;
-  if (o.stato === "consegnato") etichetta = o.modalita === "ritiro" ? "Ritirato" : "Consegnato";
-  const classeEt = o.stato === "annullato" ? "stato-et grigio" : DA_PREPARARE.includes(o.stato) ? "stato-et giallo" : "stato-et";
+  const etichetta = etichettaStato(o);
+  const classeEt = classeStato(o);
 
   const az = [];
   const tasto = (testo, cls, fn) => h("button", { class: `pill ${cls}`, disabled: occupatoQui, onclick: fn }, testo);
@@ -509,6 +609,7 @@ function schedaOrdine(o) {
   const tel = soloCifre(o.telefono);
   if (tel) az.push(h("a", { class: "pill chiara", href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp"));
   if (o.stato !== "consegnato" && o.stato !== "annullato") az.push(tasto("Annulla", "chiara", () => { T.conferma = { id: o.id, tipo: "annulla" }; disegna(); }));
+  else az.push(tastoDettaglio(o));
   const chiede = T.conferma?.id === o.id ? T.conferma.tipo : null;
 
   return h("article", { class: o.stato === "annullato" ? "ord annullato" : "ord" },
@@ -525,6 +626,7 @@ function schedaOrdine(o) {
       ? h("span", { class: "stato-et", style: "margin-left:6px" }, `Incassato ${o.incassoMetodo === "pos" ? "con POS" : "in contanti"} alle ${oraTesto(o.incassatoAlle)}`)
       : null,
     az.length ? h("div", { class: "az" }, az) : null,
+    T.aperto === o.id && (o.stato === "consegnato" || o.stato === "annullato") ? dettaglio(o) : null,
     chiede === "annulla"
       ? h("div", { class: "conferma", role: "alertdialog", "aria-label": "Conferma annullamento" },
         h("p", {}, `Vuole annullare l'ordine n. ${o.numero} di ${o.nome}? Il cliente lo vedrà annullato.`),
@@ -556,7 +658,7 @@ async function azione(o, chiamata, fatto) {
   T.conferma = null;
   if (r.ok) toast(fatto, "ok");
   else toast(r.errore);
-  await Promise.all([caricaOrdini(), caricaOggi()]);
+  await Promise.all([caricaOrdini(), caricaOggi(), caricaStorico()]);
   disegna();
 }
 
@@ -599,7 +701,7 @@ function prodotti() {
     h("section", { class: "foglio" },
       h("div", { class: "dentro", style: "gap:9px" },
         h("label", { class: "cercaf" }, icona(SVG.cerca), campo),
-        h("p", { class: "aiuto" }, "Tocchi il prezzo per cambiarlo. L'interruttore dice se il prodotto è disponibile oggi."),
+        h("p", { class: "aiuto" }, "Tocchi il prezzo per cambiarlo (e, per i prodotti al kg, il peso medio di un pezzo). L'interruttore dice se il prodotto è disponibile oggi."),
         senza
           ? h("p", { class: "aiuto" }, "I prodotti «Senza prezzo» i clienti non li vedono: col primo prezzo vanno in vendita.")
           : null,
@@ -628,7 +730,9 @@ function rigaProdotto(p) {
   const inModifica = T.mod?.id === p.id;
   const occupatoQui = T.inCorso.has(p.id);
   const senza = p.prezzoCent === null;
-  const unita = UNITA_PREZZO[p.unita] ?? p.unita;
+  let unita = UNITA_PREZZO[p.unita] ?? p.unita;
+  // un prodotto a pezzi pagato al kg lo dice sotto il nome
+  if (p.pesoMedioG) unita += ` · a pezzi, circa ${kgCirca(p.pesoMedioG)} kg l'uno`;
   let sotto = p.disponibile ? `${p.categoria} · ${unita}` : `Finito per oggi · ${unita}`;
   if (senza) sotto = `Non in vendita · ${unita}`;
   const el = h("article", { class: senza ? "pr senza" : p.disponibile ? "pr" : "pr fin" },
@@ -644,7 +748,11 @@ function rigaProdotto(p) {
         "aria-label": `Prezzo di ${p.nome}: ${prezzoTesto(p)}. Tocchi per ${senza ? "metterlo" : "cambiarlo"}`,
         "aria-expanded": inModifica ? "true" : "false",
         onclick: () => {
-          T.mod = inModifica ? null : { id: p.id, testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", "") };
+          T.mod = inModifica ? null : {
+            id: p.id,
+            testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
+            peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
+          };
           ridisegnaProdotti(p.id);
         },
       }, senza ? prezzoTesto(p) : formatoPrezzo(p.prezzoCent)),
@@ -715,6 +823,50 @@ function modificaPrezzo(p) {
     h("label", { for: id, class: "aiuto" }, `${p.prezzoCent === null ? "Prezzo" : "Nuovo prezzo"} ${UNITA_PREZZO[p.unita] ?? ""} (euro)`),
     h("div", { class: "fila" }, campo, diventa),
     h("div", { class: "bt" }, salva, h("button", { class: "pill chiara", onclick: () => { T.mod = null; disegna(); } }, "Annulli")),
+    // solo i prodotti al kg si possono ordinare a pezzi (pagandoli al kg)
+    p.unita === "kg" ? modificaPesoMedio(p) : null,
+  );
+}
+
+/**
+ * Peso medio di un pezzo, in kg: pieno, il cliente ordina il prodotto a pezzi e lo paga al kg dopo la pesata; vuoto, si
+ * vende a peso. Gli ordini già fatti non cambiano.
+ */
+function modificaPesoMedio(p) {
+  const id = `peso-${p.id}`;
+  const spiega = h("p", { class: "diventa", "aria-live": "polite" });
+  const salva = h("button", { class: "pill lime", onclick: () => conferma() }, "Salvi il peso medio");
+  const aggiorna = () => {
+    const g = grammiDaTesto(T.mod.peso);
+    if (g === undefined) spiega.replaceChildren("Scriva il peso in kg, da 0,05 a 20, per esempio 2,2");
+    else if (g === null) spiega.replaceChildren("Vuoto: il prodotto si vende a peso");
+    else spiega.replaceChildren("Il cliente lo ordina a pezzi, ", h("b", {}, `circa ${kgCirca(g)} kg l'uno`), ", e lo paga al kg");
+    salva.disabled = g === undefined || g === (p.pesoMedioG ?? null) || T.inCorso.has(p.id);
+  };
+  const conferma = () => {
+    const g = grammiDaTesto(T.mod?.peso ?? "");
+    if (g === undefined || g === (p.pesoMedioG ?? null)) return;
+    salvaProdotto(p, { pesoMedioG: g }, g === null
+      ? `${p.nome}: di nuovo a peso.`
+      : `${p.nome}: si ordina a pezzi, circa ${kgCirca(g)} kg l'uno.`);
+  };
+  const campo = h("input", {
+    id,
+    type: "text",
+    inputmode: "decimal",
+    autocomplete: "off",
+    enterkeyhint: "done",
+    placeholder: "vuoto",
+    value: T.mod.peso ?? "",
+    oninput: (e) => { T.mod.peso = e.target.value; aggiorna(); },
+    onkeydown: (e) => { if (e.key === "Enter") conferma(); },
+  });
+  aggiorna();
+  return h("div", { class: "peso-medio" },
+    h("label", { for: id, class: "aiuto" }, "Peso medio di un pezzo (kg)"),
+    h("div", { class: "fila" }, campo, spiega),
+    h("p", { class: "aiuto" }, "Vuoto = si vende a peso. Gli ordini già fatti non cambiano."),
+    h("div", { class: "bt" }, salva),
   );
 }
 
@@ -727,7 +879,7 @@ async function salvaProdotto(p, campi, fatto) {
   if (r.ok) {
     const nuovo = r.dati.prodotto;
     T.prodotti = ordinaProdotti(T.prodotti.map((x) => (x.id === nuovo.id ? nuovo : x)));
-    if (campi.prezzoCent !== undefined) T.mod = null;
+    if (campi.prezzoCent !== undefined || campi.pesoMedioG !== undefined) T.mod = null;
     const inVendita = p.prezzoCent === null && nuovo.attivo ? ", visibile ai clienti" : "";
     toast(fatto ?? `${nuovo.nome}: ${prezzoTesto(nuovo)}${inVendita}.`, "ok");
   } else {
@@ -789,7 +941,7 @@ function elencoClienti() {
   if (C.q.trim().length < 2 || !C.elenco) return [h("p", { class: "vuoto-msg" }, "Scriva almeno 2 lettere del nome o 2 cifre del telefono.")];
   if (C.elenco.length === 0) return [h("p", { class: "vuoto-msg" }, "Nessun cliente trovato.")];
   return C.elenco.map((c) =>
-    h("button", { class: "cl", onclick: () => { C.scelto = c; C.codice = null; disegna(); window.scrollTo(0, 0); } },
+    h("button", { class: "cl", onclick: () => apriCliente(c) },
       h("span", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
       h("span", { style: "min-width:0" }, h("strong", {}, c.nome), h("span", {}, c.telefono ?? "senza telefono")),
       h("span", { class: "freccia", "aria-hidden": "true" }, "›"),
@@ -797,12 +949,61 @@ function elencoClienti() {
   );
 }
 
+function apriCliente(c) {
+  const C = T.cli;
+  C.scelto = c;
+  C.codice = null;
+  C.ordini = null;
+  C.erroreOrdini = null;
+  T.aperto = null;
+  disegna();
+  window.scrollTo(0, 0);
+  caricaOrdiniCliente(c);
+}
+
+/** Ultimi 20 ordini del cliente scelto (solo titolare e supervisore). */
+async function caricaOrdiniCliente(c) {
+  const C = T.cli;
+  const r = await api.ordiniCliente(c.id);
+  if (C.scelto?.id !== c.id) return; // nel frattempo ha cambiato cliente
+  if (r.ok) C.ordini = r.dati.ordini;
+  else C.erroreOrdini = r.errore;
+  if (T.tab === "clienti" && !occupato(main)) disegna();
+}
+
+function ordiniDelCliente() {
+  const C = T.cli;
+  let corpo;
+  if (C.erroreOrdini) corpo = h("p", { class: "errore-box" }, C.erroreOrdini);
+  else if (!C.ordini) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
+  else if (C.ordini.length === 0) corpo = h("p", { class: "vuoto-msg" }, "Ancora nessun ordine.");
+  else {
+    corpo = C.ordini.map((o) => {
+      const aperto = T.aperto === o.id;
+      const finale = typeof o.totaleFinaleCent === "number";
+      return h("article", { class: o.stato === "annullato" ? "ord oc annullato" : "ord oc" },
+        h("button", {
+          class: "oc-su",
+          "aria-expanded": aperto ? "true" : "false",
+          onclick: () => { T.aperto = aperto ? null : o.id; disegna(); },
+        },
+          h("span", { class: "chi" }, h("strong", {}, giornoTesto(o.data)), h("span", {}, `n. ${o.numero} · ${modalitaTesto(o)}`)),
+          h("span", { class: "tot" }, formatoPrezzo(finale ? o.totaleFinaleCent : o.totaleStimatoCent), h("small", {}, finale ? "finale" : "stimato")),
+        ),
+        h("span", { class: classeStato(o) }, etichettaStato(o)),
+        aperto ? dettaglio(o) : null,
+      );
+    });
+  }
+  return h("div", { class: "storico-cli" }, h("h4", {}, "Ultimi ordini"), corpo);
+}
+
 function schedaCliente(c) {
   const C = T.cli;
   const tel = soloCifre(c.telefono);
   const occupatoQui = T.inCorso.has(c.id);
   return [
-    testa("Cliente", () => { C.scelto = null; C.codice = null; disegna(); }),
+    testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; T.aperto = null; disegna(); }),
     h("section", { class: "cli entra" },
       h("div", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
       h("div", {}, h("h3", {}, c.nome), h("p", {}, c.telefono ?? "senza telefono")),
@@ -824,6 +1025,7 @@ function schedaCliente(c) {
           tel ? h("a", { href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp") : null,
           tel ? h("a", { href: `tel:+${tel}` }, "Chiama") : null,
         ),
+        ordiniDelCliente(),
       ),
     ),
   ];

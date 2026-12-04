@@ -82,6 +82,8 @@ export function crea({ base, chiave, negozio, fetch }) {
     clienti: (q) => chiama("GET", "/t/clienti?" + new URLSearchParams({ q })),
     /** @param {string} id del cliente */
     codice: (id) => chiama("POST", "/t/cliente/codice", { id }),
+    /** Ultimi 20 ordini del cliente, completi, dal più recente. @param {string} id del cliente */
+    ordiniCliente: (id) => chiama("GET", "/t/cliente/ordini?" + new URLSearchParams({ id })),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -290,4 +292,133 @@ export function quantitaTesto(qtaMilli, unita) {
   const numero = String(qtaMilli / 1000).replace(".", ",");
   if (unita === "kg") return `${numero} kg`;
   return `${numero} ${qtaMilli === 1000 ? unita : PLURALE[unita]}`;
+}
+
+// ---- prodotti a pezzi pagati al kg: stessi risultati di logica.ts (controllati dai test)
+
+/** Kg arrotondati al decimo, all'italiana: 4400 → "4,4". @param {number} qtaMilli */
+export function kgCirca(qtaMilli) {
+  return String(Math.round(qtaMilli / 100) / 10).replace(".", ",");
+}
+
+/**
+ * Quantità di una riga d'ordine: "2 pezzi (circa 4,4 kg)" per le righe a pezzi, altrimenti come quantitaTesto.
+ * @param {number} qtaMilli @param {string} unita @param {number | null | undefined} pezzi
+ */
+export function quantitaRigaTesto(qtaMilli, unita, pezzi) {
+  if (pezzi) return `${pezzi} ${pezzi === 1 ? "pezzo" : "pezzi"} (circa ${kgCirca(qtaMilli)} kg)`;
+  return quantitaTesto(qtaMilli, unita);
+}
+
+/**
+ * Peso medio di un pezzo scritto dal titolare in kg ("2,2") → grammi, fra 0,05 e 20 kg. Campo vuoto → null (il prodotto
+ * si vende a peso); testo non valido o fuori misura → undefined.
+ * @param {string} testo
+ * @returns {number | null | undefined}
+ */
+export function grammiDaTesto(testo) {
+  const t = String(testo ?? "").trim().replace(",", ".");
+  if (t === "") return null;
+  if (!/^\d{1,2}(\.\d{1,3})?$/.test(t)) return undefined;
+  const g = Math.round(Number(t) * 1000);
+  return g >= 50 && g <= 20000 ? g : undefined;
+}
+
+// ---- storico del titolare: giorni passati e ordini chiusi riaperti per guardarli (mai al dipendente)
+
+const GIORNI_STORICO = 365;
+const GIORNI_SETT = ["domenica", "lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato"];
+const MESI_ANNO = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+
+/** @param {string} data AAAA-MM-GG @param {number} n */
+function spostaGiorni(data, n) {
+  const [a, m, g] = data.split("-").map(Number);
+  return new Date(Date.UTC(a, m - 1, g + n)).toISOString().slice(0, 10);
+}
+
+/** Il giorno più vecchio che lo storico mostra: 365 giorni prima di oggi. @param {string} oggi AAAA-MM-GG */
+export function primoGiornoStorico(oggi) {
+  return spostaGiorni(oggi, -GIORNI_STORICO);
+}
+
+/**
+ * Giorno scelto nello storico, se è una data vera fra 365 giorni fa e oggi; altrimenti null.
+ * @param {string} testo AAAA-MM-GG (il valore di un campo data) @param {string} oggi AAAA-MM-GG
+ * @returns {string | null}
+ */
+export function giornoStorico(testo, oggi) {
+  const t = String(testo ?? "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(t) || spostaGiorni(t, 0) !== t) return null;
+  return t >= primoGiornoStorico(oggi) && t <= oggi ? t : null;
+}
+
+const CHIUSI = ["consegnato", "annullato"];
+
+/**
+ * Ordini del segmento «Fatti». Oggi: come sempre, tutti i consegnati e annullati che il banco segue (anche i consegnati dei
+ * giorni prima ancora da incassare). Un giorno passato: solo i consegnati, ritirati e annullati di quel giorno.
+ * @template {{ data: string; stato: string }} O
+ * @param {O[]} ordini @param {string} giorno @param {string} oggi
+ * @returns {O[]}
+ */
+export function chiusiDelGiorno(ordini, giorno, oggi) {
+  return ordini.filter((o) => CHIUSI.includes(o.stato) && (giorno === oggi || o.data === giorno));
+}
+
+/**
+ * Importo di una riga preparata, come totaleFinaleCent di logica.ts: pronta = prezzo × peso reale, sostituita = prezzo del
+ * sostituto × peso reale, mancante = 0; una riga mai preparata non ha importo (null).
+ * @param {{ esito: string; prezzoCent: number; qtaRealeMilli: number | null; sostitutoPrezzoCent: number | null }} r
+ * @returns {number | null}
+ */
+export function importoRigaCent(r) {
+  if (r.esito === "pronta") return Math.round(r.prezzoCent * (r.qtaRealeMilli ?? 0) / 1000);
+  if (r.esito === "sostituita") return Math.round((r.sostitutoPrezzoCent ?? 0) * (r.qtaRealeMilli ?? 0) / 1000);
+  if (r.esito === "mancante") return 0;
+  return null;
+}
+
+/** Data e ora di Roma di un istante: "giovedì 3 dicembre alle 10:32". @param {string} iso */
+function quandoRoma(iso) {
+  const parti = Object.fromEntries(
+    new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/Rome", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]),
+  );
+  const g = Number(parti.day), m = Number(parti.month), a = Number(parti.year);
+  return `${GIORNI_SETT[new Date(Date.UTC(a, m - 1, g)).getUTCDay()]} ${g} ${MESI_ANNO[m - 1]} alle ${parti.hour}:${parti.minute}`;
+}
+
+/**
+ * Riga dell'incasso nel dettaglio: metodo, giorno e ora (ora di Roma).
+ * @param {{ incassatoAlle: string | null; incassoMetodo: string | null; stato: string }} o
+ */
+export function incassoTesto(o) {
+  if (o.incassatoAlle) return `Incassato ${o.incassoMetodo === "pos" ? "con POS" : "in contanti"} ${quandoRoma(o.incassatoAlle)}`;
+  return o.stato === "annullato" ? "Annullato, nessun incasso" : "Non ancora incassato";
+}
+
+/** @type {Record<string, string>} */
+const ESITO_TESTO = { pronta: "Pronta", mancante: "Mancante", da_fare: "Non preparata" };
+
+/**
+ * Dettaglio di un ordine chiuso per il titolare: per ogni riga prodotto, quantità chiesta, quantità o peso reale, esito e
+ * importo; poi consegna addebitata, totale finale e incasso. Importi delle righe più consegna = totale finale.
+ * @param {{ righe: { nome: string; unita: string; prezzoCent: number; qtaMilli: number; pezzi?: number | null; esito: string;
+ *   qtaRealeMilli: number | null; sostitutoNome: string | null; sostitutoPrezzoCent: number | null }[];
+ *   costoConsegnaCent: number; totaleFinaleCent: number | null; stato: string; modalita: string;
+ *   incassatoAlle: string | null; incassoMetodo: string | null }} o
+ */
+export function dettaglioOrdine(o) {
+  const righe = o.righe.map((r) => ({
+    nome: r.nome,
+    chiesto: quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi),
+    reale: r.qtaRealeMilli === null || r.qtaRealeMilli === undefined ? null : quantitaTesto(r.qtaRealeMilli, r.unita),
+    esito: r.esito === "sostituita" ? `Sostituita con ${r.sostitutoNome ?? "un altro prodotto"}` : ESITO_TESTO[r.esito] ?? r.esito,
+    importoCent: importoRigaCent(r),
+  }));
+  const finale = typeof o.totaleFinaleCent === "number" ? o.totaleFinaleCent : null;
+  // come totaleFinaleCent: la consegna si addebita solo se almeno una riga è stata preparata (totale > 0)
+  const consegnaCent = finale === null ? null : finale > 0 && o.modalita === "consegna" ? o.costoConsegnaCent : 0;
+  return { righe, consegnaCent, totaleFinaleCent: finale, incasso: incassoTesto(o) };
 }
