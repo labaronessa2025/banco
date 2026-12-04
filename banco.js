@@ -3,7 +3,10 @@
 // subito dall'indirizzo; «Esci da questo telefono» lo cancella. I testi del server e dei clienti entrano solo come testo (textContent), mai come HTML.
 // Ogni codice apre un negozio solo; il supervisore sceglie il negozio dalla barra in alto (ricordato sul telefono) e dentro
 // un negozio usa le pagine del titolare. Cambiando negozio si ricarica tutto, e le risposte partite prima si scartano.
+// Proposte di prezzo fra negozi (04/12/2026): in cima a «Oggi» quelle da decidere, il numero arancione sulla scheda, e in
+// «Prodotti» l'etichetta arancione col prezzo dell'altro negozio quando i due prezzi sono diversi.
 import {
+  altroPrezzoTesto,
   BASE_PRODUZIONE,
   centDaTesto,
   chiusiDelGiorno,
@@ -12,15 +15,18 @@ import {
   crea,
   creaDepositoCodice,
   dettaglioOrdine,
+  esitoPropostaTesto,
   formatoPrezzo,
   giornoStorico,
   grammiDaTesto,
   kgCirca,
   negozioIniziale,
   nomeBreve,
-  prezzo99,
+  prezzoFinale,
   prezzoTesto,
   primoGiornoStorico,
+  proposteInviateTesto,
+  quandoPropostaTesto,
   risolviCodice,
   ruoloDaRisposta,
   UNITA_PREZZO,
@@ -282,6 +288,8 @@ function statoIniziale() {
     storico: { giorno: null, ordini: null, errore: null },
     aperto: null, // id dell'ordine chiuso di cui si guarda il dettaglio (Fatti o scheda del cliente)
     prep: false,
+    // proposte di prezzo ricevute: quelle in attesa dal server più quelle appena decise, che mostrano l'esito
+    proposte: [],
   };
 }
 const T = statoIniziale();
@@ -295,7 +303,30 @@ async function caricaOggi() {
   const r = await api.oggi();
   if (r.ok) T.oggi = r.dati;
   else toast(r.errore);
+  if (r.ok) await caricaProposte();
   return r.ok;
+}
+/** Una proposta è in corso di decisione: il giro dei 30 secondi non tocca l'elenco finché non torna la risposta. */
+const decidendo = () => [...T.inCorso].some((k) => k.startsWith("proposta-"));
+/** Numero arancione: le proposte a schermo ancora da decidere. */
+const contaProposte = () => {
+  if (T.oggi) T.oggi.proposte = T.proposte.filter((p) => !p.esito).length;
+};
+/**
+ * Le proposte si chiedono solo se «Oggi» ne conta; quelle appena decise restano a schermo con l'esito. Durante una
+ * decisione non si legge nulla (e una risposta arrivata nel frattempo si scarta): l'esito va sull'elenco che si vede.
+ */
+async function caricaProposte() {
+  if (decidendo()) return;
+  if (!T.oggi?.proposte) {
+    T.proposte = T.proposte.filter((p) => p.esito);
+    return;
+  }
+  const r = await api.proposte();
+  if (!r.ok || decidendo()) return;
+  const decise = T.proposte.filter((p) => p.esito);
+  T.proposte = [...decise, ...r.dati.proposte.filter((p) => !decise.some((x) => x.id === p.id))];
+  contaProposte(); // l'elenco è più fresco del conteggio di /t/oggi letto prima
 }
 async function caricaOrdini() {
   const r = await api.ordini();
@@ -337,7 +368,7 @@ function barra() {
     h("button", { class: T.tab === id ? "on" : "", "aria-current": T.tab === id ? "page" : null, onclick: () => cambiaTab(id) },
       h("i", {}, icona(ICONE[id])), nome, badge ? h("em", {}, String(badge)) : null);
   return h("nav", { class: "tab", "aria-label": "Sezioni" },
-    voce("oggi", "Oggi"), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"));
+    voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"));
 }
 
 async function cambiaTab(id) {
@@ -345,6 +376,7 @@ async function cambiaTab(id) {
   T.conferma = null;
   T.mod = null;
   T.aperto = null;
+  T.proposte = T.proposte.filter((p) => !p.esito); // l'esito si vede finché non si cambia pagina
   disegna();
   window.scrollTo(0, 0);
   if (id === "oggi") await Promise.all([caricaOggi(), caricaOrdini()]);
@@ -386,6 +418,7 @@ function oggi() {
     ),
     h("img", { class: "frutto sfoc", src: "img/melagrana.webp", alt: "", style: "width:140px;right:-60px;top:330px;transform:rotate(18deg)" }),
     h("section", { class: "corpo entra" },
+      riquadroProposte(),
       h("div", { class: "incasso" },
         h("small", {}, "Da incassare"),
         h("b", {}, formatoPrezzo(g.daIncassareCent)),
@@ -435,6 +468,58 @@ function oggi() {
       h("button", { class: "pill esci", onclick: () => linkNonValido() }, "Esci da questo telefono"),
     ),
   ];
+}
+
+/** In cima a «Oggi», solo se ce ne sono: le proposte degli altri negozi, con Accetta e Rifiuta. */
+function riquadroProposte() {
+  if (T.proposte.length === 0) return null;
+  const daDecidere = T.proposte.filter((p) => !p.esito).length;
+  return h("div", { class: "proposte vetro", role: "region", "aria-label": "Proposte di prezzo" },
+    h("div", { class: "kicker" }, "Proposte di prezzo", daDecidere ? h("span", { class: "conta" }, String(daDecidere)) : null),
+    ...T.proposte.map(schedaProposta));
+}
+
+function schedaProposta(p) {
+  if (p.esito) return h("div", { class: "prop" }, h("p", { class: p.esito.ok ? "esito" : "esito no", role: "status" }, p.esito.testo));
+  const loro = nomeBreve(p.daNegozio);
+  const occupata = T.inCorso.has(`proposta-${p.id}`);
+  return h("div", { class: "prop" },
+    h("strong", { class: "nome" }, p.nome),
+    h("p", { class: "riga" }, `${loro} ha cambiato il prezzo ${quandoPropostaTesto(p.creata, T.oggi?.data ?? oggiRoma())}`),
+    h("div", { class: "prezzi" },
+      h("div", { class: "pz" }, h("small", {}, "Qui ora"), h("b", {}, p.prezzoQuiCent === null ? "senza" : formatoPrezzo(p.prezzoQuiCent))),
+      h("span", { class: "freccia", "aria-hidden": "true" }, "→"),
+      h("div", { class: "pz nuovo" }, h("small", {}, loro), h("b", {}, formatoPrezzo(p.prezzoCent))),
+    ),
+    h("div", { class: "bt" },
+      h("button", { class: "pill lime", disabled: occupata, onclick: () => decidiProposta(p, true) }, `Accetta ${formatoPrezzo(p.prezzoCent)}`),
+      h("button", { class: "pill chiara", disabled: occupata, onclick: () => decidiProposta(p, false) }, "Rifiuta"),
+    ),
+  );
+}
+
+async function decidiProposta(p, accetta) {
+  const k = `proposta-${p.id}`;
+  if (T.inCorso.has(k)) return;
+  T.inCorso.add(k);
+  disegna();
+  const r = await api.proposta(p.id, accetta);
+  T.inCorso.delete(k);
+  if (r.ok) {
+    // sull'elenco di adesso, per id: quello che si è toccato può essere stato sostituito nel frattempo
+    const esito = { ok: accetta, testo: esitoPropostaTesto(p, accetta, nomeDi(negozioId)) };
+    const ora = T.proposte.find((x) => x.id === p.id);
+    if (ora) ora.esito = esito;
+    else T.proposte = [{ ...p, esito }, ...T.proposte];
+    contaProposte();
+    // prezzi ed etichette dei prodotti sono cambiati: l'elenco si ricarica alla prossima apertura
+    T.prodotti = null;
+  } else {
+    toast(r.errore);
+    // decisa da un altro telefono o non più valida: si rilegge
+    if (r.stato === 404 || r.stato === 409) await caricaOggi();
+  }
+  disegna();
 }
 
 async function salvaChiusure(testo) {
@@ -766,6 +851,10 @@ function rigaProdotto(p) {
         onclick: () => salvaProdotto(p, { disponibile: !p.disponibile }, p.disponibile ? `${p.nome}: finito per oggi.` : `${p.nome}: di nuovo disponibile.`),
       }),
     ),
+    // l'altro negozio vende lo stesso prodotto a un altro prezzo (proposta in attesa o rifiutata): riga intera sotto il nome
+    p.altriPrezzi?.length
+      ? h("div", { class: "altri" }, ...p.altriPrezzi.map((a) => h("span", { class: "diverso" }, altroPrezzoTesto(a))))
+      : null,
     inModifica ? modificaPrezzo(p) : null,
   );
   return el;
@@ -792,7 +881,7 @@ function modificaPrezzo(p) {
       salva.disabled = true;
       return;
     }
-    const finale = prezzo99(c);
+    const finale = prezzoFinale(c, p.unita);
     diventa.replaceChildren(
       "diventa ",
       h("b", {}, formatoPrezzo(finale)),
@@ -878,10 +967,15 @@ async function salvaProdotto(p, campi, fatto) {
   T.inCorso.delete(p.id);
   if (r.ok) {
     const nuovo = r.dati.prodotto;
-    T.prodotti = ordinaProdotti(T.prodotti.map((x) => (x.id === nuovo.id ? nuovo : x)));
+    T.prodotti = ordinaProdotti(T.prodotti.map((x) => (x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi } : x)));
     if (campi.prezzoCent !== undefined || campi.pesoMedioG !== undefined) T.mod = null;
     const inVendita = p.prezzoCent === null && nuovo.attivo ? ", visibile ai clienti" : "";
-    toast(fatto ?? `${nuovo.nome}: ${prezzoTesto(nuovo)}${inVendita}.`, "ok");
+    const inviate = proposteInviateTesto(nuovo.nome, nuovo.prezzoCent, r.dati.proposteInviate);
+    if (inviate) toast(inviate, "ok", 6000);
+    else toast(fatto ?? `${nuovo.nome}: ${prezzoTesto(nuovo)}${inVendita}.`, "ok");
+    // un prezzo nuovo cambia le etichette col prezzo dell'altro negozio, e può chiudere una proposta ricevuta (il numero di
+    // «Oggi»): si rileggono entrambi
+    if (nuovo.prezzoCent !== p.prezzoCent) await Promise.all([caricaProdotti(), caricaOggi()]);
   } else {
     toast(r.errore);
   }
@@ -1047,9 +1141,10 @@ let giro = null;
 
 function avviaTitolare() {
   disegna();
-  caricaOrdini().then(() => { if (!T.prep && !occupato(main)) disegna(); });
+  Promise.all([caricaOrdini(), caricaProposte()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
+  // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
-    if (T.prep || T.conferma || T.mod || occupato(main) || document.hidden) return;
+    if (T.prep || T.conferma || T.mod || occupato(main) || document.hidden || decidendo()) return;
     if (T.tab !== "oggi" && T.tab !== "ordini") return;
     await Promise.all([caricaOggi(), caricaOrdini()]);
     if (!T.prep && !T.conferma && !T.mod && !occupato(main)) disegna();

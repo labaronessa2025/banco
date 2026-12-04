@@ -84,6 +84,10 @@ export function crea({ base, chiave, negozio, fetch }) {
     codice: (id) => chiama("POST", "/t/cliente/codice", { id }),
     /** Ultimi 20 ordini del cliente, completi, dal più recente. @param {string} id del cliente */
     ordiniCliente: (id) => chiama("GET", "/t/cliente/ordini?" + new URLSearchParams({ id })),
+    /** Proposte di prezzo degli altri negozi da decidere, con il prezzo di qui. */
+    proposte: () => chiama("GET", "/t/proposte"),
+    /** @param {string} id @param {boolean} accetta */
+    proposta: (id, accetta) => chiama("POST", "/t/proposta", { id, accetta }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -250,6 +254,11 @@ export function prezzo99(cent) {
   return resto === 0 || resto === 50 ? cent - 1 : cent;
 }
 
+/** Il ,99 vale solo al kg; le altre unità tengono il prezzo scritto. @param {number} cent @param {string} unita */
+export function prezzoFinale(cent, unita) {
+  return unita === "kg" ? prezzo99(cent) : cent;
+}
+
 /** @param {number} cent */
 export function formatoPrezzo(cent) {
   const e = Math.floor(cent / 100);
@@ -282,6 +291,50 @@ export function prezzoTesto(p) {
   if (p.prezzoCent === null || p.prezzoCent === undefined) return "Senza prezzo";
   const u = UNITA_PREZZO[p.unita];
   return u ? `${formatoPrezzo(p.prezzoCent)} ${u}` : formatoPrezzo(p.prezzoCent);
+}
+
+// ---- proposte di prezzo fra negozi: i nomi dei negozi arrivano interi dal server e qui si accorciano
+
+/**
+ * Avviso dopo «Salvi» un prezzo che è partito come proposta verso gli altri negozi; null se non è partito nulla.
+ * @param {string} nome @param {number} prezzoCent @param {{ negozio: string; prezzoCent: number }[] | undefined} inviate
+ */
+export function proposteInviateTesto(nome, prezzoCent, inviate) {
+  if (!inviate || inviate.length === 0) return null;
+  const chi = inviate.map((x) => nomeBreve(x.negozio)).join(" e ");
+  return `${nome} ora ${formatoPrezzo(prezzoCent)} qui. Proposta inviata a ${chi}: ${inviate.length === 1 ? "deciderà" : "decideranno"} se adeguarsi.`;
+}
+
+const MESI_TESTO = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+
+/**
+ * Quando l'altro negozio ha cambiato il prezzo, ora di Roma: «oggi alle 09:42» o «il 2 dicembre alle 17:05».
+ * @param {string} iso @param {string} oggi AAAA-MM-GG di Roma
+ */
+export function quandoPropostaTesto(iso, oggi) {
+  const t = new Date(iso);
+  const giorno = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit" }).format(t);
+  const ora = new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", hour: "2-digit", minute: "2-digit" }).format(t);
+  if (giorno === oggi) return `oggi alle ${ora}`;
+  const [, m, g] = giorno.split("-").map(Number);
+  return `il ${g} ${MESI_TESTO[m - 1]} alle ${ora}`;
+}
+
+/** Etichetta arancione sotto il nome del prodotto. @param {{ negozio: string; prezzoCent: number; inAttesa: boolean }} a */
+export function altroPrezzoTesto(a) {
+  return `${nomeBreve(a.negozio)} ${formatoPrezzo(a.prezzoCent)}${a.inAttesa ? " · in attesa" : ""}`;
+}
+
+/**
+ * Riga che prende il posto della proposta dopo la scelta.
+ * @param {{ nome: string; daNegozio: string; prezzoCent: number; prezzoQuiCent: number | null }} p
+ * @param {boolean} accetta @param {string} qui nome breve di questo negozio
+ */
+export function esitoPropostaTesto(p, accetta, qui) {
+  const loro = `${formatoPrezzo(p.prezzoCent)} a ${nomeBreve(p.daNegozio)}`;
+  if (accetta) return `Accettato: ${p.nome} ${formatoPrezzo(p.prezzoCent)} anche a ${qui}.`;
+  if (p.prezzoQuiCent === null) return `Rifiutato: ${p.nome} resta senza prezzo a ${qui}, ${loro}.`;
+  return `Rifiutato: ${p.nome} ${formatoPrezzo(p.prezzoQuiCent)} a ${qui}, ${loro}.`;
 }
 
 /** @type {Record<string, string>} */
