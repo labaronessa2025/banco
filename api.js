@@ -88,6 +88,13 @@ export function crea({ base, chiave, negozio, fetch }) {
     proposte: () => chiama("GET", "/t/proposte"),
     /** @param {string} id @param {boolean} accetta */
     proposta: (id, accetta) => chiama("POST", "/t/proposta", { id, accetta }),
+    /**
+     * Offerta o antispreco (prezzo temporaneo a parte: il listino non cambia), o chiusura di quella aperta.
+     * @param {{ prodottoId: string; prezzoCent?: number; tipo?: "offerta" | "antispreco"; fino?: string; chiudi?: true }} campi
+     */
+    offerta: (campi) => chiama("POST", "/t/offerta", campi),
+    /** «Arrivato oggi» acceso o spento. @param {string} prodottoId @param {boolean} arrivato */
+    arrivato: (prodottoId, arrivato) => chiama("POST", "/t/arrivato", { prodottoId, arrivato }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -558,15 +565,75 @@ export function importoRigaCent(r) {
   return null;
 }
 
-/** Data e ora di Roma di un istante: "giovedì 3 dicembre alle 10:32". @param {string} iso */
-function quandoRoma(iso) {
+/**
+ * Giorno e ora di Roma di un istante: data AAAA-MM-GG, giorno, mese, anno, giorno della settimana (0 = domenica) e "HH:MM".
+ * @param {Date | string} t
+ */
+function partiRoma(t) {
   const parti = Object.fromEntries(
     new Intl.DateTimeFormat("en-GB", {
       timeZone: "Europe/Rome", year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    }).formatToParts(new Date(iso)).map((p) => [p.type, p.value]),
+    }).formatToParts(new Date(t)).map((p) => [p.type, p.value]),
   );
   const g = Number(parti.day), m = Number(parti.month), a = Number(parti.year);
-  return `${GIORNI_SETT[new Date(Date.UTC(a, m - 1, g)).getUTCDay()]} ${g} ${MESI_ANNO[m - 1]} alle ${parti.hour}:${parti.minute}`;
+  return {
+    data: `${a}-${String(m).padStart(2, "0")}-${String(g).padStart(2, "0")}`,
+    g, m, sett: new Date(Date.UTC(a, m - 1, g)).getUTCDay(), ora: `${parti.hour}:${parti.minute}`,
+  };
+}
+
+/** Data e ora di Roma di un istante: "giovedì 3 dicembre alle 10:32". @param {string} iso */
+function quandoRoma(iso) {
+  const r = partiRoma(iso);
+  return `${GIORNI_SETT[r.sett]} ${r.g} ${MESI_ANNO[r.m - 1]} alle ${r.ora}`;
+}
+
+// ---- offerte e antispreco: calcoli puri, ora di Roma (le regole vere le applica il server)
+
+const CHIUSURA_ORDINI = "20:30"; // come CHIUSURA_ORDINI di logica.ts
+const GIORNI_OFFERTA = 6; // oltre oggi, come il server
+
+/**
+ * Etichetta di un'offerta nella riga del prodotto: «Offerta 1,49 € fino a sabato 12»; l'antispreco «Antispreco 0,99 € dalle
+ * 17:00» finché non parte, poi «Antispreco 0,99 € fino alle 20:30».
+ * @param {{ prezzoCent: number; tipo: string; dal: string; al: string }} o @param {Date} adesso
+ */
+export function etichettaOfferta(o, adesso) {
+  const prezzo = formatoPrezzo(o.prezzoCent);
+  if (o.tipo === "antispreco") {
+    return Date.parse(o.dal) > adesso.getTime()
+      ? `Antispreco ${prezzo} dalle ${partiRoma(o.dal).ora}`
+      : `Antispreco ${prezzo} fino alle ${partiRoma(o.al).ora}`;
+  }
+  const fine = partiRoma(o.al);
+  return `Offerta ${prezzo} fino a ${GIORNI_SETT[fine.sett]} ${fine.g}`;
+}
+
+/**
+ * Avviso dopo «Togli offerta»: il server dice se l'offerta c'era ancora (`fatto`); se era già finita o tolta altrove
+ * non si dice «tolta».
+ * @param {string} nome @param {{ fatto?: boolean } | null | undefined} dati risposta di POST /t/offerta con `chiudi`
+ */
+export function offertaToltaTesto(nome, dati) {
+  return dati?.fatto === true ? `${nome}: offerta tolta, torna il prezzo di listino.` : `${nome}: l'offerta era già chiusa.`;
+}
+
+/**
+ * Giorni fra cui scegliere la fine di un'offerta: oggi (solo prima delle 20:30, quando chiudono le ordinazioni) e i sei
+ * giorni dopo, domenica compresa. `valore` AAAA-MM-GG di Roma, `testo` «oggi», «domani», «lunedì 7».
+ * @param {Date} adesso
+ * @returns {{ valore: string; testo: string }[]}
+ */
+export function giorniOfferta(adesso) {
+  const r = partiRoma(adesso);
+  const giorni = [];
+  for (let i = r.ora < CHIUSURA_ORDINI ? 0 : 1; i <= GIORNI_OFFERTA; i++) {
+    const valore = spostaGiorni(r.data, i);
+    const [a, m, g] = valore.split("-").map(Number);
+    const testo = i === 0 ? "oggi" : i === 1 ? "domani" : `${GIORNI_SETT[new Date(Date.UTC(a, m - 1, g)).getUTCDay()]} ${g}`;
+    giorni.push({ valore, testo });
+  }
+  return giorni;
 }
 
 /**

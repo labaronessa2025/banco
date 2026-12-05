@@ -335,6 +335,17 @@ body.semplice .entra,body.semplice .toast{animation:none}
 .prop .esito.no{color:#b5501a}
 .pr .altri{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 2px 58px}
 .pr .diverso{background:#fff1e6;color:#b5501a;border-radius:99px;padding:2px 8px;font:700 11.5px/1.3 Figtree;white-space:nowrap}
+/* offerte (05/12/2026): etichette come quella dell'altro negozio; riquadro «Offerta» e «Arrivato oggi» nel pannello del prezzo */
+.pr .in-offerta,.pr .arrivato{border-radius:99px;padding:2px 8px;font:700 11.5px/1.3 Figtree;white-space:nowrap}
+.pr .in-offerta{background:var(--lime2);color:#10300f}
+.pr .arrivato{background:#e4f3b4;color:var(--verde)}
+.offerta-box{border-top:1px dashed #e3e9d8;padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.offerta-box>strong{font:800 15px Bricolage;color:var(--inch)}
+.riga-leva{display:flex;align-items:center;justify-content:space-between;gap:10px;font:600 13px/1.3 Figtree;color:var(--inch)}
+.riga-leva.arrivo{border-top:1px dashed #e3e9d8;padding-top:8px}
+.offerta-box .fino{display:flex;align-items:center;gap:10px}
+.offerta-box select{flex:1;min-width:0;max-width:220px;border:1.5px solid #dfe6d2;border-radius:14px;padding:10px 12px;font:700 15px Figtree;color:var(--inch);background:#fff;min-height:46px}
+.offerta-box select:focus{outline:none;border-color:var(--lime);box-shadow:0 0 0 3px #94c11f33}
 
 /* notifiche dei nuovi ordini: riquadro in «Oggi» (titolare) e in testa alla preparazione (dipendente) */
 .notifiche{border-radius:24px;padding:15px 16px 16px;color:#fff;display:flex;flex-direction:column;gap:9px}

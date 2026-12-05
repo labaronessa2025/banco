@@ -7,6 +7,8 @@
 // «Prodotti» l'etichetta arancione col prezzo dell'altro negozio quando i due prezzi sono diversi.
 // Notifiche dei nuovi ordini (05/12/2026): sw.js mostra la notifica e al tocco apre `?ordine=<id>`; il riquadro per
 // attivarle è in prepara.js. Senza `#k=` (banco aperto dall'icona della schermata Home) si può incollare il link intero.
+// Offerte (05/12/2026): in «Prodotti» le etichette dell'offerta (o antispreco) e di «Arrivato oggi»; toccando il prezzo, sotto
+// la modifica, il riquadro «Offerta» e l'interruttore «Arrivato oggi». Il prezzo d'offerta non cambia il listino.
 import {
   altroPrezzoTesto,
   BASE_PRODUZIONE,
@@ -19,7 +21,9 @@ import {
   creaDepositoCodice,
   dettaglioOrdine,
   esitoPropostaTesto,
+  etichettaOfferta,
   formatoPrezzo,
+  giorniOfferta,
   giornoStorico,
   grammiDaTesto,
   indirizzoOrdineDaMessaggio,
@@ -27,6 +31,7 @@ import {
   NEGOZIO_PRINCIPALE,
   negozioIniziale,
   nomeBreve,
+  offertaToltaTesto,
   ordineDaIndirizzo,
   paginaSenzaCodice,
   prezzoFinale,
@@ -877,7 +882,7 @@ function prodotti() {
     h("section", { class: "foglio" },
       h("div", { class: "dentro", style: "gap:9px" },
         h("label", { class: "cercaf" }, icona(SVG.cerca), campo),
-        h("p", { class: "aiuto" }, "Tocchi il prezzo per cambiarlo (e, per i prodotti al kg, il peso medio di un pezzo). L'interruttore dice se il prodotto è disponibile oggi."),
+        h("p", { class: "aiuto" }, "Tocchi il prezzo per cambiarlo, metterlo in offerta o segnarlo «Arrivato oggi» (e, per i prodotti al kg, il peso medio di un pezzo). L'interruttore dice se il prodotto è disponibile oggi."),
         senza
           ? h("p", { class: "aiuto" }, "I prodotti «Senza prezzo» i clienti non li vedono: col primo prezzo vanno in vendita.")
           : null,
@@ -928,6 +933,7 @@ function rigaProdotto(p) {
             id: p.id,
             testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
             peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
+            ...statoOfferta(p),
           };
           ridisegnaProdotti(p.id);
         },
@@ -942,9 +948,13 @@ function rigaProdotto(p) {
         onclick: () => salvaProdotto(p, { disponibile: !p.disponibile }, p.disponibile ? `${p.nome}: finito per oggi.` : `${p.nome}: di nuovo disponibile.`),
       }),
     ),
-    // l'altro negozio vende lo stesso prodotto a un altro prezzo (proposta in attesa o rifiutata): riga intera sotto il nome
-    p.altriPrezzi?.length
-      ? h("div", { class: "altri" }, ...p.altriPrezzi.map((a) => h("span", { class: "diverso" }, altroPrezzoTesto(a))))
+    // offerta o antispreco, «Arrivato oggi» e i prezzi dell'altro negozio diversi da questo (proposta in attesa o
+    // rifiutata): riga intera sotto il nome
+    p.offerta || p.arrivatoOggi || p.altriPrezzi?.length
+      ? h("div", { class: "altri" },
+        p.offerta ? h("span", { class: "in-offerta" }, testoOfferta(p)) : null,
+        p.arrivatoOggi ? h("span", { class: "arrivato" }, "Arrivato oggi") : null,
+        ...(p.altriPrezzi ?? []).map((a) => h("span", { class: "diverso" }, altroPrezzoTesto(a))))
       : null,
     inModifica ? modificaPrezzo(p) : null,
   );
@@ -1003,9 +1013,144 @@ function modificaPrezzo(p) {
     h("label", { for: id, class: "aiuto" }, `${p.prezzoCent === null ? "Prezzo" : "Nuovo prezzo"} ${UNITA_PREZZO[p.unita] ?? ""} (euro)`),
     h("div", { class: "fila" }, campo, diventa),
     h("div", { class: "bt" }, salva, h("button", { class: "pill chiara", onclick: () => { T.mod = null; disegna(); } }, "Annulli")),
+    // offerta e «Arrivato oggi» solo per un prodotto in vendita: senza prezzo il server risponde che non lo è
+    p.prezzoCent === null ? null : riquadroOfferta(p),
+    p.prezzoCent === null ? null : levaArrivato(p),
     // solo i prodotti al kg si possono ordinare a pezzi (pagandoli al kg)
     p.unita === "kg" ? modificaPesoMedio(p) : null,
   );
+}
+
+// ------------------------------------------------------------------ offerte, antispreco, arrivato oggi
+/** L'ora del telefono: decide le etichette e i giorni fra cui scegliere (il server resta l'autorità sulle regole). */
+const adesso = () => new Date();
+const giornoRoma = (iso) =>
+  new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+
+/** Campi del riquadro «Offerta» all'apertura: quelli dell'offerta aperta, se c'è; altrimenti vuoti, fino a domani. */
+function statoOfferta(p) {
+  const o = p.offerta;
+  const giorni = giorniOfferta(adesso());
+  const fine = o && o.tipo === "offerta" ? giornoRoma(o.al) : null;
+  return {
+    offTesto: o ? formatoPrezzo(o.prezzoCent).replace(" €", "") : "",
+    offAnti: o?.tipo === "antispreco",
+    offFino: giorni.some((g) => g.valore === fine) ? fine : (giorni.find((g) => g.testo === "domani") ?? giorni[0]).valore,
+  };
+}
+
+/** Etichetta dell'offerta nella riga; se il listino è sceso sotto il prezzo d'offerta, i clienti pagano il listino. */
+function testoOfferta(p) {
+  const t = etichettaOfferta(p.offerta, adesso());
+  return p.prezzoCent !== null && p.offerta.prezzoCent >= p.prezzoCent ? `${t} · vale il listino, più basso` : t;
+}
+
+function riquadroOfferta(p) {
+  const id = `offerta-${p.id}`;
+  const occupatoQui = T.inCorso.has(p.id);
+  const diventa = h("p", { class: "diventa", "aria-live": "polite" });
+  const metti = h("button", { class: "pill lime", onclick: () => conferma() }, "Metti in offerta");
+  const aggiorna = () => {
+    const c = centDaTesto(T.mod.offTesto);
+    if (c === null) {
+      diventa.replaceChildren("Scriva il prezzo d'offerta, per esempio 1,49");
+      metti.disabled = true;
+      return;
+    }
+    const finale = prezzoFinale(c, p.unita);
+    // un prezzo non più basso del listino lo rifiuta il server, col suo testo
+    diventa.replaceChildren("diventa ", h("b", {}, formatoPrezzo(finale)), finale !== c ? " (regola del ,99)" : "");
+    metti.disabled = occupatoQui;
+  };
+  const conferma = () => {
+    const c = centDaTesto(T.mod?.offTesto ?? "");
+    if (c === null) return;
+    const campi = T.mod.offAnti
+      ? { prodottoId: p.id, prezzoCent: c, tipo: "antispreco" }
+      : { prodottoId: p.id, prezzoCent: c, tipo: "offerta", fino: T.mod.offFino };
+    azioneProdotto(p, () => api.offerta(campi), (r) => {
+      T.mod = null;
+      return `${p.nome}: ${etichettaOfferta(r.dati.offerta, adesso())}.`;
+    });
+  };
+  const campo = h("input", {
+    id,
+    type: "text",
+    inputmode: "decimal",
+    autocomplete: "off",
+    enterkeyhint: "done",
+    placeholder: "1,49",
+    value: T.mod.offTesto,
+    oninput: (e) => { T.mod.offTesto = e.target.value; aggiorna(); },
+    onkeydown: (e) => { if (e.key === "Enter") conferma(); },
+  });
+  aggiorna();
+  const fino = h("select", {
+    id: `fino-${p.id}`,
+    onchange: (e) => { T.mod.offFino = e.target.value; },
+  }, ...giorniOfferta(adesso()).map((g) => h("option", { value: g.valore, selected: g.valore === T.mod.offFino }, g.testo)));
+  const togli = p.offerta
+    ? h("button", {
+      class: "pill chiara",
+      disabled: occupatoQui,
+      onclick: () => azioneProdotto(p, () => api.offerta({ prodottoId: p.id, chiudi: true }), (r) => {
+        T.mod = null;
+        return offertaToltaTesto(p.nome, r.dati);
+      }),
+    }, "Togli offerta")
+    : null;
+  return h("div", { class: "offerta-box" },
+    h("strong", {}, "Offerta"),
+    p.offerta ? h("p", { class: "aiuto" }, `Adesso: ${testoOfferta(p)}. Il prezzo di listino non cambia.`) : h("p", { class: "aiuto" }, "Un prezzo più basso per qualche giorno; il prezzo di listino non cambia."),
+    h("label", { for: id, class: "aiuto" }, `Prezzo d'offerta ${UNITA_PREZZO[p.unita] ?? ""} (euro)`),
+    h("div", { class: "fila" }, campo, diventa),
+    h("div", { class: "riga-leva" },
+      h("span", { id: `anti-${p.id}` }, "Antispreco stasera, 17:00–20:30, solo ritiro"),
+      h("button", {
+        class: T.mod.offAnti ? "leva" : "leva no",
+        role: "switch",
+        "aria-checked": T.mod.offAnti ? "true" : "false",
+        "aria-labelledby": `anti-${p.id}`,
+        onclick: () => { T.mod.offAnti = !T.mod.offAnti; disegna(); },
+      }),
+    ),
+    T.mod.offAnti ? null : h("label", { class: "fino" }, h("span", { class: "aiuto" }, "Fino a"), fino),
+    h("div", { class: "bt" }, metti, togli),
+  );
+}
+
+function levaArrivato(p) {
+  return h("div", { class: "riga-leva arrivo" },
+    h("span", { id: `arrivato-${p.id}` }, "Arrivato oggi"),
+    h("button", {
+      class: p.arrivatoOggi ? "leva" : "leva no",
+      role: "switch",
+      "aria-checked": p.arrivatoOggi ? "true" : "false",
+      "aria-labelledby": `arrivato-${p.id}`,
+      disabled: T.inCorso.has(p.id),
+      onclick: () => azioneProdotto(p, () => api.arrivato(p.id, !p.arrivatoOggi), () =>
+        p.arrivatoOggi ? `${p.nome}: tolto «Arrivato oggi».` : `${p.nome}: arrivato oggi.`),
+    }),
+  );
+}
+
+/**
+ * Offerta, chiusura o «Arrivato oggi»: le risposte non portano il prodotto, si rilegge l'elenco. Il testo d'errore del
+ * server (per esempio un prezzo non più basso del listino) va nel toast.
+ */
+async function azioneProdotto(p, chiamata, fatto) {
+  if (T.inCorso.has(p.id)) return;
+  T.inCorso.add(p.id);
+  disegna();
+  const r = await chiamata();
+  T.inCorso.delete(p.id);
+  if (r.ok) {
+    toast(fatto(r), "ok");
+    await caricaProdotti();
+  } else {
+    toast(r.errore);
+  }
+  disegna();
 }
 
 /**
@@ -1058,7 +1203,10 @@ async function salvaProdotto(p, campi, fatto) {
   T.inCorso.delete(p.id);
   if (r.ok) {
     const nuovo = r.dati.prodotto;
-    T.prodotti = ordinaProdotti(T.prodotti.map((x) => (x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi } : x)));
+    // la risposta porta il solo prodotto: offerta, arrivo e prezzi dell'altro negozio restano quelli letti con l'elenco
+    T.prodotti = ordinaProdotti(T.prodotti.map((x) =>
+      x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi, offerta: x.offerta, arrivatoOggi: x.arrivatoOggi } : x
+    ));
     if (campi.prezzoCent !== undefined || campi.pesoMedioG !== undefined) T.mod = null;
     const inVendita = p.prezzoCent === null && nuovo.attivo ? ", visibile ai clienti" : "";
     const inviate = proposteInviateTesto(nuovo.nome, nuovo.prezzoCent, r.dati.proposteInviate);
