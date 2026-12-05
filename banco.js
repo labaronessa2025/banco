@@ -22,6 +22,7 @@ import {
   formatoPrezzo,
   giornoStorico,
   grammiDaTesto,
+  indirizzoOrdineDaMessaggio,
   kgCirca,
   NEGOZIO_PRINCIPALE,
   negozioIniziale,
@@ -123,6 +124,12 @@ if (qs.has("ordine")) {
 // solo per le notifiche: niente cache, e il file del service worker si rilegge sempre dalla rete
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("sw.js", { scope: "./", updateViaCache: "none" }).catch(() => {});
+  // notifica toccata con il banco già aperto: sw.js manda l'indirizzo dell'ordine e la pagina ci va da sola
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const url = indirizzoOrdineDaMessaggio(e.data, location.href);
+    if (url) location.assign(url);
+  });
+  navigator.serviceWorker.startMessages?.();
 }
 // cresce a ogni cambio di negozio: una risposta partita prima del cambio non arriva più alla pagina (resta in sospeso),
 // così nessun dato o messaggio di un negozio finisce sotto il nome dell'altro

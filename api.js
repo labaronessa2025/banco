@@ -190,6 +190,25 @@ export function ordineDaIndirizzo(search) {
 }
 
 /**
+ * Messaggio di sw.js «apri-ordine» (notifica toccata con il banco già aperto): l'indirizzo dell'ordine se è della stessa
+ * origine, dentro la cartella del banco e con un `?ordine=` plausibile; altrimenti null (la pagina resta dov'è).
+ * @param {unknown} dati e.data del messaggio
+ * @param {string} qui location.href della pagina
+ * @returns {string | null}
+ */
+export function indirizzoOrdineDaMessaggio(dati, qui) {
+  if (!dati || typeof dati !== "object" || dati.tipo !== "apri-ordine" || typeof dati.url !== "string") return null;
+  try {
+    const u = new URL(dati.url, qui);
+    const base = new URL("./", qui);
+    if (u.origin !== base.origin || !u.pathname.startsWith(base.pathname)) return null;
+    return ordineDaIndirizzo(u.search) ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Pagina da mostrare quando il banco parte senza codice. Nessun `#k=` nell'indirizzo e nessun codice salvato: è il primo
  * avvio su questo telefono (per esempio dall'icona della schermata Home dell'iPhone, che non vede il deposito di Safari),
  * e si chiede di incollare il link. Un `#k=` vuoto o rotto nell'indirizzo: il link è sbagliato.

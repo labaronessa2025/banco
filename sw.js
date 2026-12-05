@@ -49,13 +49,15 @@ self.addEventListener("notificationclick", (e) => {
     const finestre = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const banco = finestre.find((c) => c.url.startsWith(self.registration.scope));
     if (banco) {
+      // su iPhone `navigate` non sposta la pagina già aperta (05/12/2026, prova dal vero): la pagina riceve il messaggio
+      // e si porta da sola sull'ordine (banco.js)
       try {
-        const portata = await banco.focus();
-        await (portata ?? banco).navigate(url);
-        return;
+        await banco.focus();
       } catch {
-        // pagina non controllata da questo service worker: se ne apre una nuova sull'ordine
+        // il telefono può negare il primo piano: il messaggio arriva lo stesso
       }
+      banco.postMessage({ tipo: "apri-ordine", url });
+      return;
     }
     await self.clients.openWindow(url);
   })());
