@@ -335,3 +335,32 @@ body.semplice .entra,body.semplice .toast{animation:none}
 .prop .esito.no{color:#b5501a}
 .pr .altri{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 2px 58px}
 .pr .diverso{background:#fff1e6;color:#b5501a;border-radius:99px;padding:2px 8px;font:700 11.5px/1.3 Figtree;white-space:nowrap}
+
+/* notifiche dei nuovi ordini: riquadro in «Oggi» (titolare) e in testa alla preparazione (dipendente) */
+.notifiche{border-radius:24px;padding:15px 16px 16px;color:#fff;display:flex;flex-direction:column;gap:9px}
+.notifiche[hidden]{display:none}
+.notifiche .kicker{display:flex;align-items:center;gap:10px}
+.notifiche .kicker i{width:32px;height:32px;border-radius:11px;flex:none;display:grid;place-items:center;font-style:normal;background:linear-gradient(135deg,var(--lime2),var(--lime));color:#10300f;box-shadow:0 0 16px #94c11f66}
+.notifiche h3{font:800 19px/1.1 Bricolage;letter-spacing:-.01em;flex:1;min-width:0}
+.notifiche .acceso{font:700 11px Figtree;letter-spacing:.08em;text-transform:uppercase;background:#c6ec4f26;color:var(--lime2);border:1px solid #c6ec4f66;border-radius:99px;padding:3px 10px;flex:none}
+.notifiche p{font:500 13.5px/1.4 Figtree;color:#ffffffd9}
+.notifiche .msg{background:#fff1e8;border:1.5px solid #f7c3a0;color:#8a3a0c;border-radius:14px;padding:9px 12px;font:600 13px/1.35 Figtree}
+.notifiche .pill{align-self:flex-start;padding:11px 18px;font-size:14px;min-height:44px;margin-top:2px}
+.notifiche.accese{padding:12px 16px 13px}
+.notifiche.accese p{font-size:12.5px;color:#ffffffb8}
+.fascia-notifiche{position:relative;z-index:9;padding:14px 20px 0}
+.ord.evidenziato{box-shadow:0 0 0 2.5px var(--lime),0 10px 24px #94c11f44}
+body.semplice .notifiche .kicker i{box-shadow:none}
+body.semplice .ord.evidenziato{box-shadow:0 0 0 2.5px var(--lime)}
+@media (max-width:370px){.fascia-notifiche{padding-left:16px;padding-right:16px}}
+
+/* «Link non valido»: il link intero incollato a mano */
+.incolla{width:100%;max-width:330px;display:flex;flex-direction:column;gap:9px;text-align:left;margin-top:4px}
+.incolla label{font:700 12px Figtree;letter-spacing:.06em;text-transform:uppercase;color:#ffffffb0}
+.incolla .fila{display:flex;gap:8px}
+.incolla input{flex:1;min-width:0;background:#ffffff1a;border:1px solid #ffffff33;border-radius:14px;padding:12px 13px;color:#fff;font:500 16px Figtree;outline:none;min-height:48px}
+.incolla input::placeholder{color:#ffffff80}
+.incolla input:focus{border-color:var(--lime2)}
+.muro .incolla .pill{padding:12px 18px;min-height:48px}
+.muro .incolla .spiega{font:500 12.5px/1.35 Figtree;opacity:.7;max-width:none}
+.muro .incolla .errore-box{opacity:1;max-width:none;font-size:13.5px}

@@ -1,0 +1,62 @@
+// Service worker del banco: solo le notifiche dei nuovi ordini. Nessuna cache e nessun gestore `fetch`: il banco si
+// carica sempre fresco dalla rete, e un telefono con una versione vecchia non resta mai intrappolato.
+// La notifica arriva dal server come JSON { titolo, testo, url, tag } (supabase/app/_shared/testi.ts, notificaOrdineBanco);
+// `url` è relativo al banco (./?ordine=<id>).
+
+const ICONA = "img/icona-192.png";
+const TITOLO_RIPIEGO = "Nuovo ordine";
+
+self.addEventListener("install", () => self.skipWaiting());
+// le pagine già aperte passano subito sotto questo service worker: così il tocco sulla notifica può portarle all'ordine
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+
+/** Indirizzo dentro il banco; uno di un'altra origine o fuori dal banco diventa la pagina iniziale. */
+function dentroIlBanco(url) {
+  const scope = self.registration.scope;
+  try {
+    const u = new URL(String(url ?? ""), scope);
+    if (u.origin === self.location.origin && u.href.startsWith(scope)) return u.href;
+  } catch {
+    // indirizzo illeggibile: si apre il banco
+  }
+  return scope;
+}
+
+self.addEventListener("push", (e) => {
+  let n = {};
+  try {
+    n = e.data ? e.data.json() : {};
+  } catch {
+    n = {};
+  }
+  const titolo = typeof n.titolo === "string" && n.titolo ? n.titolo : TITOLO_RIPIEGO;
+  // si mostra sempre qualcosa: un push senza notifica a schermo fa revocare l'iscrizione su iPhone
+  e.waitUntil(
+    self.registration.showNotification(titolo, {
+      body: typeof n.testo === "string" ? n.testo : "",
+      tag: typeof n.tag === "string" && n.tag ? n.tag : undefined,
+      icon: ICONA,
+      lang: "it",
+      data: { url: dentroIlBanco(n.url) },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const url = dentroIlBanco(e.notification.data?.url);
+  e.waitUntil((async () => {
+    const finestre = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    const banco = finestre.find((c) => c.url.startsWith(self.registration.scope));
+    if (banco) {
+      try {
+        const portata = await banco.focus();
+        await (portata ?? banco).navigate(url);
+        return;
+      } catch {
+        // pagina non controllata da questo service worker: se ne apre una nuova sull'ordine
+      }
+    }
+    await self.clients.openWindow(url);
+  })());
+});

@@ -109,7 +109,111 @@ export function crea({ base, chiave, negozio, fetch }) {
         },
       };
     },
+    // ---- notifiche dei nuovi ordini (dipendente, titolare e supervisore su Galatina)
+    /** Chiave pubblica VAPID (base64url); 503 se le notifiche non sono ancora attive. */
+    chiaveNotifiche: () => chiama("GET", "/p/notifiche/chiave"),
+    /**
+     * Iscrive questo telefono: dell'iscrizione partono solo indirizzo e chiavi.
+     * @param {{ toJSON?: () => any; endpoint?: string; expirationTime?: number | null; keys?: { p256dh?: string; auth?: string } }} sub
+     * PushSubscription o la sua forma JSON
+     */
+    iscriviNotifiche: (sub) => {
+      const j = typeof sub?.toJSON === "function" ? sub.toJSON() : sub;
+      return chiama("POST", "/p/notifiche/iscrivi", { endpoint: j?.endpoint, keys: { p256dh: j?.keys?.p256dh, auth: j?.keys?.auth } });
+    },
+    /** @param {string} endpoint */
+    disiscriviNotifiche: (endpoint) => chiama("POST", "/p/notifiche/disiscrivi", { endpoint }),
   };
+}
+
+// ---- notifiche: calcoli puri (il riquadro «Notifiche» è in prepara.js)
+
+/** Il negozio di Raffaele: il supervisore riceve le notifiche solo di questo (come NEGOZIO_PRINCIPALE di comuni.ts). */
+export const NEGOZIO_PRINCIPALE = "galatina";
+
+/**
+ * Cosa mostra il riquadro «Notifiche». Il supervisore dentro un negozio che non è Galatina (`altroNegozio`) non riceve
+ * mai quegli ordini: niente bottone né «Attive», qualunque cosa dica il telefono. Su iPhone e iPad le notifiche arrivano solo al banco aperto dall'icona della
+ * schermata Home (in Safari non ci sono nemmeno): perciò questa regola viene subito dopo.
+ * @param {{ supportate: boolean; iPhone: boolean; installata: boolean; permesso: "default" | "granted" | "denied"; iscritto: boolean;
+ *   altroNegozio?: boolean }} a
+ * @returns {"attiva" | "da-attivare" | "aggiungi-alla-home" | "negate" | "non-supportate" | "solo-titolare"}
+ */
+export function statoNotifiche(a) {
+  if (a.altroNegozio) return "solo-titolare";
+  if (a.iPhone && !a.installata) return "aggiungi-alla-home";
+  if (!a.supportate) return "non-supportate";
+  if (a.permesso === "denied") return "negate";
+  if (a.permesso === "granted" && a.iscritto) return "attiva";
+  return "da-attivare";
+}
+
+/**
+ * iPhone o iPad: dal nome del browser, o un «Mac» con lo schermo a tocco (l'iPad si presenta così).
+ * @param {string} ua navigator.userAgent @param {number} tocchi navigator.maxTouchPoints
+ */
+export function dispositivoApple(ua, tocchi) {
+  const u = String(ua ?? "");
+  if (/iPhone|iPad|iPod/.test(u)) return true;
+  return /Macintosh/.test(u) && Number(tocchi) > 1;
+}
+
+/**
+ * Esito della risposta a `iscriviNotifiche`. «altro-negozio» (409): il telefono riceve già le notifiche di un altro
+ * negozio e il server non l'ha spostato; l'iscrizione del telefono è quella dell'altro negozio e non va tolta.
+ * @param {{ ok: boolean; stato?: number; errore?: string; dati?: unknown }} r
+ * @returns {"fatta" | "altro-negozio" | "rifiutata"}
+ */
+export function esitoIscrizione(r) {
+  if (r.ok) return "fatta";
+  return r.stato === 409 ? "altro-negozio" : "rifiutata";
+}
+
+/** La chiave del server (base64url, con o senza `=`) in byte, come la vuole pushManager.subscribe. @param {string} b64url */
+export function chiaveInByte(b64url) {
+  const b64 = String(b64url ?? "").replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4));
+  const byte = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) byte[i] = bin.charCodeAt(i);
+  return byte;
+}
+
+/**
+ * L'ordine da aprire, da `?ordine=` (il link della notifica). Plausibile: lettere, cifre e trattini, al massimo 80
+ * caratteri (gli id veri sono uuid di app_ordini, quelli del server finto `ordine-<n>`). Altrimenti null.
+ * @param {string} search location.search
+ * @returns {string | null}
+ */
+export function ordineDaIndirizzo(search) {
+  const v = new URLSearchParams(String(search ?? "")).get("ordine");
+  return v && /^[A-Za-z0-9-]{1,80}$/.test(v) ? v : null;
+}
+
+/**
+ * Pagina da mostrare quando il banco parte senza codice. Nessun `#k=` nell'indirizzo e nessun codice salvato: è il primo
+ * avvio su questo telefono (per esempio dall'icona della schermata Home dell'iPhone, che non vede il deposito di Safari),
+ * e si chiede di incollare il link. Un `#k=` vuoto o rotto nell'indirizzo: il link è sbagliato.
+ * @param {string} hash l'indirizzo dopo il # all'apertura (prima di toglierlo)
+ * @returns {"primo-avvio" | "link-non-valido"}
+ */
+export function paginaSenzaCodice(hash) {
+  return /[#&]k=/.test(String(hash ?? "")) ? "link-non-valido" : "primo-avvio";
+}
+
+/**
+ * Il link del banco incollato a mano (banco aperto dalla schermata Home senza `#k=`): ne ricava il codice con
+ * risolviCodice e lo salva. Senza `#k=` nel testo: null, e il codice già salvato non passa per buono.
+ * @param {string} testo
+ * @param {{ leggi(): string | null; salva(k: string): void; cancella(): void }} dep
+ * @returns {string | null}
+ */
+export function codiceDaLink(testo, dep) {
+  const t = String(testo ?? "").trim();
+  const i = t.indexOf("#");
+  if (i < 0) return null;
+  const hash = t.slice(i);
+  if (!/[#&]k=/.test(hash)) return null;
+  return risolviCodice(hash, dep);
 }
 
 /**
@@ -135,12 +239,16 @@ export function codiceRifiutato(stato) {
 /**
  * Il negozio su cui lavora il banco. Titolare e dipendente: sempre il loro, il salvato non conta. Supervisore: quello
  * salvato sul telefono se è ancora fra i suoi negozi, altrimenti null (si chiede con la pagina «Scelga il negozio»).
+ * Se il supervisore arriva da una notifica (`daNotifica`), Galatina: le sue notifiche sono solo di lì, e con Galatone
+ * salvato l'ordine non si troverebbe.
  * @param {{ ruolo: string; negozio: { id: string } | null; negozi: { id: string }[] }} chi
  * @param {string | null} salvato
+ * @param {boolean} [daNotifica]
  * @returns {string | null}
  */
-export function negozioIniziale(chi, salvato) {
+export function negozioIniziale(chi, salvato, daNotifica = false) {
   if (chi.ruolo !== "supervisore") return chi.negozio?.id ?? null;
+  if (daNotifica && (chi.negozi ?? []).some((n) => n.id === NEGOZIO_PRINCIPALE)) return NEGOZIO_PRINCIPALE;
   if (!salvato) return null;
   return (chi.negozi ?? []).some((n) => n.id === salvato) ? salvato : null;
 }

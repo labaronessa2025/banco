@@ -5,11 +5,14 @@
 // un negozio usa le pagine del titolare. Cambiando negozio si ricarica tutto, e le risposte partite prima si scartano.
 // Proposte di prezzo fra negozi (04/12/2026): in cima a «Oggi» quelle da decidere, il numero arancione sulla scheda, e in
 // «Prodotti» l'etichetta arancione col prezzo dell'altro negozio quando i due prezzi sono diversi.
+// Notifiche dei nuovi ordini (05/12/2026): sw.js mostra la notifica e al tocco apre `?ordine=<id>`; il riquadro per
+// attivarle è in prepara.js. Senza `#k=` (banco aperto dall'icona della schermata Home) si può incollare il link intero.
 import {
   altroPrezzoTesto,
   BASE_PRODUZIONE,
   centDaTesto,
   chiusiDelGiorno,
+  codiceDaLink,
   codiceRifiutato,
   consegnaTesto,
   crea,
@@ -20,8 +23,11 @@ import {
   giornoStorico,
   grammiDaTesto,
   kgCirca,
+  NEGOZIO_PRINCIPALE,
   negozioIniziale,
   nomeBreve,
+  ordineDaIndirizzo,
+  paginaSenzaCodice,
   prezzoFinale,
   prezzoTesto,
   primoGiornoStorico,
@@ -34,6 +40,8 @@ import {
 import {
   apriPreparazione,
   avviaDipendente,
+  azzeraNotifiche,
+  disiscriviTelefono,
   h,
   icona,
   impostaNegozio,
@@ -41,6 +49,7 @@ import {
   occupato,
   oggiRoma,
   quandoTesto,
+  riquadroNotifiche,
   riquadroOra,
   SVG,
   targa,
@@ -100,7 +109,21 @@ function dimenticaCodice() {
 
 const main = document.getElementById("schermo");
 const basso = document.getElementById("basso");
+const hashIniziale = location.hash; // prima che leggiCodice lo tolga: dice se il link portava un codice
 const codice = leggiCodice();
+// l'ordine della notifica toccata: si legge una volta e si toglie subito dall'indirizzo, così ricaricando la pagina non
+// si torna lì; resta in memoria finché il banco non è partito (anche dopo «Non c'è rete» e «Riprovi»)
+let ordineDaAprire = ordineDaIndirizzo(location.search);
+if (qs.has("ordine")) {
+  const resto = new URLSearchParams(location.search);
+  resto.delete("ordine");
+  const s = resto.toString();
+  history.replaceState(null, "", location.pathname + (s ? "?" + s : ""));
+}
+// solo per le notifiche: niente cache, e il file del service worker si rilegge sempre dalla rete
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js", { scope: "./", updateViaCache: "none" }).catch(() => {});
+}
 // cresce a ogni cambio di negozio: una risposta partita prima del cambio non arriva più alla pagina (resta in sospeso),
 // così nessun dato o messaggio di un negozio finisce sotto il nome dell'altro
 let epoca = 0;
@@ -116,7 +139,7 @@ function custodita(grezza) {
   return fuori;
 }
 let fermato = false; // dopo «Esci da questo telefono» nessun aggiornamento ridisegna la pagina
-const ctx = { api, main, basso, esci: () => linkNonValido(), fermato: () => fermato };
+const ctx = { api, main, basso, esci: () => esciDaQuestoTelefono(), fermato: () => fermato };
 
 // chi apre il banco (da /p/chi) e il negozio su cui lavora
 let chi = null;
@@ -143,7 +166,62 @@ function mostraLinkNonValido() {
   muro(
     h("h1", {}, "Link non valido"),
     h("p", {}, "Questo link non apre il banco. Chieda al titolare il link giusto."),
+    moduloIncolla(),
   );
+}
+/** Nessun codice sul telefono e nessuno nell'indirizzo (prima apertura, anche dall'icona della schermata Home). */
+function mostraPrimoAvvio() {
+  fermato = true;
+  document.title = "Entri nel banco";
+  muro(
+    h("h1", {}, "Entri nel banco"),
+    h("p", {}, "Incolli qui il link del banco che ha ricevuto: serve una volta sola su questo telefono."),
+    moduloIncolla(),
+  );
+}
+/**
+ * Campo per incollare il link intero del banco (dall'icona della schermata Home il banco si apre senza `#k=`). Il codice
+ * si ricava con risolviCodice, si salva e si ricarica; il campo si svuota subito e il codice non va mai a schermo né nei log.
+ */
+function moduloIncolla() {
+  const campo = h("input", {
+    id: "link-banco",
+    type: "text",
+    autocomplete: "off",
+    autocapitalize: "off",
+    autocorrect: "off",
+    spellcheck: "false",
+    inputmode: "url",
+    enterkeyhint: "go",
+    placeholder: "Il link che inizia con https://",
+  });
+  const errore = h("p", { class: "errore-box", role: "alert", hidden: true });
+  const entra = (e) => {
+    e.preventDefault();
+    const testo = campo.value;
+    campo.value = "";
+    if (!codiceDaLink(testo, deposito)) {
+      errore.hidden = false;
+      errore.textContent = "Questo non è il link del banco. Copi il link intero dal messaggio, con la parte finale #k=.";
+      campo.focus();
+      return;
+    }
+    location.reload();
+  };
+  return h("form", { class: "incolla", onsubmit: entra, autocomplete: "off" },
+    h("label", { for: "link-banco" }, "Incolli qui il link del banco"),
+    h("div", { class: "fila" }, campo, h("button", { class: "pill lime", type: "submit" }, "Entri")),
+    h("p", { class: "spiega" }, "Lo trova nel messaggio con cui l'ha ricevuto."),
+    errore,
+  );
+}
+/** «Esci da questo telefono»: prima toglie le notifiche (senza mai bloccare l'uscita), poi dimentica il codice. */
+let uscendo = false;
+async function esciDaQuestoTelefono() {
+  if (uscendo || fermato) return;
+  uscendo = true;
+  await disiscriviTelefono(api);
+  linkNonValido();
 }
 function senzaRete(errore, riprova = avvia) {
   muro(
@@ -201,7 +279,7 @@ function sceltaNegozio() {
             nomeBreve(n.nome), n.acceso ? null : h("small", {}, "spento: i clienti non lo vedono")))
         : h("p", {}, "Nessun negozio in archivio."),
     ),
-    h("button", { class: "pill esci", onclick: () => linkNonValido() }, "Esci da questo telefono"),
+    h("button", { class: "pill esci", onclick: () => esciDaQuestoTelefono() }, "Esci da questo telefono"),
   );
 }
 
@@ -212,6 +290,7 @@ function cambiaNegozio(id) {
   epoca += 1;
   depositoNegozio.salva(id);
   azzera();
+  azzeraNotifiche();
   // i messaggi dell'altro negozio non restano a schermo
   document.getElementById("sovra")?.replaceChildren();
   return entraNegozio(id);
@@ -288,6 +367,7 @@ function statoIniziale() {
     storico: { giorno: null, ordini: null, errore: null },
     aperto: null, // id dell'ordine chiuso di cui si guarda il dettaglio (Fatti o scheda del cliente)
     prep: false,
+    evidenzia: null, // id dell'ordine aperto dalla notifica, evidenziato in «Ordini»
     // proposte di prezzo ricevute: quelle in attesa dal server più quelle appena decise, che mostrano l'esito
     proposte: [],
   };
@@ -376,6 +456,7 @@ async function cambiaTab(id) {
   T.conferma = null;
   T.mod = null;
   T.aperto = null;
+  T.evidenzia = null;
   T.proposte = T.proposte.filter((p) => !p.esito); // l'esito si vede finché non si cambia pagina
   disegna();
   window.scrollTo(0, 0);
@@ -437,6 +518,7 @@ function oggi() {
           h("div", { class: "bt" }, h("button", { class: "pill", style: "background:#fff;color:#c2470f", onclick: () => cambiaTab("ordini") }, "Apra gli ordini")),
         )
         : null,
+      riquadroNotifiche(api, { altroNegozio: ruolo === "supervisore" && negozioId !== NEGOZIO_PRINCIPALE }),
       h("button", {
         class: g.pausa ? "rigav in-pausa" : "rigav vetro",
         role: "switch",
@@ -465,7 +547,7 @@ function oggi() {
         ),
         h("p", { class: "spiega" }, "Date anno-mese-giorno separate da virgola. In quei giorni i clienti non possono scegliere consegna o ritiro."),
       ),
-      h("button", { class: "pill esci", onclick: () => linkNonValido() }, "Esci da questo telefono"),
+      h("button", { class: "pill esci", onclick: () => esciDaQuestoTelefono() }, "Esci da questo telefono"),
     ),
   ];
 }
@@ -562,7 +644,7 @@ function ordini() {
   const fatti = () => chiusiDelGiorno(passato ? T.storico.ordini ?? [] : T.ordini, giorno, oggiData);
   const conta = (id) => id === "fatti" ? fatti().length : T.ordini.filter((o) => SEGMENTI[id].includes(o.stato)).length;
   const seg = (id, nome) =>
-    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.aperto = null; disegna(); } },
+    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.aperto = null; T.evidenzia = null; disegna(); } },
       `${nome} · ${conta(id)}`);
   const elenco = T.seg === "fatti" ? fatti() : T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
   const vuoto = { prep: "Nessun ordine da preparare.", giro: "Nessun ordine pronto o in giro.", fatti: "Nessun ordine chiuso oggi." };
@@ -697,7 +779,9 @@ function schedaOrdine(o) {
   else az.push(tastoDettaglio(o));
   const chiede = T.conferma?.id === o.id ? T.conferma.tipo : null;
 
-  return h("article", { class: o.stato === "annullato" ? "ord annullato" : "ord" },
+  let classe = o.stato === "annullato" ? "ord annullato" : "ord";
+  if (T.evidenzia === o.id) classe += " evidenziato";
+  return h("article", { class: classe, "aria-current": T.evidenzia === o.id ? "true" : null },
     h("div", { class: "su" },
       riquadroOra(o),
       h("div", { class: "chi" }, h("strong", {}, o.nome), h("span", {}, modalitaTesto(o))),
@@ -1139,8 +1223,26 @@ async function chiediCodice(c) {
 // ------------------------------------------------------------------ avvio
 let giro = null;
 
-function avviaTitolare() {
+/** L'ordine della notifica: scheda «Ordini», nel gruppo giusto, evidenziato. */
+function apriOrdineNotifica(id) {
+  const o = T.ordini.find((x) => x.id === id);
+  if (!o) return toast("Quell'ordine non è fra quelli in corso.", "ok");
+  T.tab = "ordini";
+  T.seg = DA_PREPARARE.includes(o.stato) ? "prep" : GIRO.includes(o.stato) ? "giro" : "fatti";
+  T.evidenzia = id;
+}
+function scorriAllEvidenziato() {
+  requestAnimationFrame(() => main.querySelector(".ord.evidenziato")?.scrollIntoView({ block: "center" }));
+}
+
+async function avviaTitolare() {
+  if (ordineDaAprire) {
+    const id = ordineDaAprire;
+    ordineDaAprire = null;
+    if (await caricaOrdini()) apriOrdineNotifica(id);
+  }
   disegna();
+  if (T.evidenzia) scorriAllEvidenziato();
   Promise.all([caricaOrdini(), caricaProposte()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
   // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
@@ -1152,7 +1254,7 @@ function avviaTitolare() {
 }
 
 async function avvia() {
-  if (!codice) return linkNonValido();
+  if (!codice) return paginaSenzaCodice(hashIniziale) === "primo-avvio" ? mostraPrimoAvvio() : linkNonValido();
   muro(h("p", {}, "Un momento..."));
   const c = await api.chi();
   const r = ruoloDaRisposta(c);
@@ -1160,7 +1262,10 @@ async function avvia() {
   if (r === "nessuno") return erroreAvvio(c);
   chi = c.dati;
   ruolo = r;
-  const n = negozioIniziale(chi, depositoNegozio.leggi());
+  // il supervisore che tocca una notifica entra in Galatina (le sue notifiche sono solo di lì), e lì resta
+  const salvato = depositoNegozio.leggi();
+  const n = negozioIniziale(chi, salvato, !!ordineDaAprire);
+  if (r === "supervisore" && n && n !== salvato) depositoNegozio.salva(n);
   if (r === "supervisore") return n ? entraNegozio(n) : sceltaNegozio();
   if (!n) return mostraLinkNonValido();
   negozioId = n;
@@ -1176,6 +1281,8 @@ async function avvia() {
   const p = await api.daPreparare();
   if (!p.ok) return erroreAvvio(p);
   document.title = `Preparazione ${nome}`;
-  return avviaDipendente(ctx, p.dati.ordini);
+  const daAprire = ordineDaAprire;
+  ordineDaAprire = null;
+  return avviaDipendente(ctx, p.dati.ordini, daAprire);
 }
 avvia();

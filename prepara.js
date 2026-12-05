@@ -2,7 +2,16 @@
 // Confine di riservatezza: qui non si mostrano mai prezzi, importi, totali, telefono o indirizzo; si usano solo
 // i campi di vistaDipendente (numero, nome, modalità, fascia, note, righe) anche quando l'ordine arriva dal titolare.
 // I testi del server e dei clienti entrano solo come testo (textContent), mai come HTML.
-import { pesoDaConfermare, pesoDaTesto, quantitaRigaTesto, quantitaTesto } from "./api.js";
+import {
+  chiaveInByte,
+  dispositivoApple,
+  esitoIscrizione,
+  pesoDaConfermare,
+  pesoDaTesto,
+  quantitaRigaTesto,
+  quantitaTesto,
+  statoNotifiche,
+} from "./api.js";
 
 // ------------------------------------------------------------------ attrezzi DOM (usati anche da banco.js)
 const PROPRIETA = new Set(["value", "disabled", "checked", "hidden", "maxLength"]);
@@ -35,6 +44,7 @@ export function icona(svg) {
 
 export const SVG = {
   cerca: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+  campanella: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 21h4"/></svg>',
 };
 
 /** Messaggio breve in alto, solo testo; `ms` cambia quanto resta a schermo (per un avviso lungo da leggere). */
@@ -74,6 +84,233 @@ export function targa() {
 export function occupato(main) {
   const a = document.activeElement;
   return !!(a && main.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA"));
+}
+
+// ------------------------------------------------------------------ notifiche dei nuovi ordini
+// Un solo riquadro per pagina, creato al primo uso (mai a livello di modulo: le prove importano questo file senza DOM) e
+// aggiornato sul posto, così il giro dei 30 secondi lo sposta nella pagina nuova senza perderne lo stato.
+
+const TESTI_NOTIFICHE = {
+  attiva: "Ogni nuovo ordine arriva su questo telefono, anche con il banco chiuso.",
+  "da-attivare": "Le attivi e ogni nuovo ordine arriva su questo telefono, anche con il banco chiuso.",
+  "aggiungi-alla-home": 'Su iPhone: tocchi Condividi, poi "Aggiungi alla schermata Home", e apra il banco da lì.',
+  negate: "Le notifiche del banco sono bloccate su questo telefono. Le riattivi nelle impostazioni del browser, poi torni qui.",
+  "solo-titolare": "Le notifiche di questo negozio vanno solo al suo titolare.",
+  "non-supportate": "Questo browser non riceve notifiche. Apra il banco con Chrome o, su iPhone, dall'icona della schermata Home.",
+  // il server ha risposto 409: il telefono è iscritto per un altro negozio e non si sposta (stesso testo del server)
+  "altro-negozio": "Questo telefono riceve già le notifiche di un altro negozio: esca prima da quello.",
+};
+/** Su iPhone il blocco non è nel browser ma nelle Impostazioni del telefono, alla voce dell'icona «Banco». */
+const NEGATE_IPHONE = "Notifiche bloccate: su iPhone vada in Impostazioni → Notifiche → Banco e le attivi.";
+
+/**
+ * Il testo del riquadro «Notifiche» per uno stato; «negate» cambia su iPhone.
+ * @param {string} stato @param {boolean} iPhone
+ */
+export function testoNotifiche(stato, iPhone) {
+  if (stato === "negate" && iPhone) return NEGATE_IPHONE;
+  return TESTI_NOTIFICHE[stato] ?? "";
+}
+const ERRORE_NOTIFICHE = "Non sono riuscito ad attivare le notifiche. Riprovi fra poco.";
+/** Esito di iscriviTelefono quando il server risponde 409 (telefono di un altro negozio). */
+const ALTRO_NEGOZIO = Symbol("altro negozio");
+const ATTESA_USCITA_MS = 4000;
+
+/**
+ * `altroNegozio`: supervisore dentro un negozio che non è Galatina. `lettura` scarta le letture dello stato superate.
+ * `iscrittoAltrove`: il server ha risposto 409 (il telefono riceve le notifiche di un altro negozio); vale finché la
+ * pagina resta aperta, anche dopo un cambio di negozio del supervisore.
+ * @type {{ el: HTMLElement | null; api: any; stato: string | null; messaggio: string | null; inCorso: boolean; giro: number;
+ *   altroNegozio: boolean; lettura: number; iscrittoAltrove: boolean }}
+ */
+const N = {
+  el: null, api: null, stato: null, messaggio: null, inCorso: false, giro: 0, altroNegozio: false, lettura: 0, iscrittoAltrove: false,
+};
+
+const supportaNotifiche = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+/** L'iscrizione push di questo telefono, se c'è; null anche se il browser non le conosce o qualcosa va storto. */
+async function iscrizioneAttuale() {
+  try {
+    if (!supportaNotifiche()) return null;
+    const reg = await navigator.serviceWorker.getRegistration();
+    return (await reg?.pushManager.getSubscription()) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Lo stato del riquadro dai fatti del telefono; mai dal server, che può anche avere le notifiche spente. */
+async function leggiStatoNotifiche() {
+  const supportate = supportaNotifiche();
+  const sub = await iscrizioneAttuale();
+  const installata = !!(window.matchMedia?.("(display-mode: standalone)").matches || /** @type {any} */ (navigator).standalone);
+  const stato = statoNotifiche({
+    supportate,
+    iPhone: dispositivoApple(navigator.userAgent, navigator.maxTouchPoints ?? 0),
+    installata,
+    permesso: supportate ? /** @type {any} */ (Notification.permission) : "default",
+    iscritto: !!sub,
+    altroNegozio: N.altroNegozio,
+  });
+  // il server ha già detto (409) che questo telefono è di un altro negozio: «attiva» qui non sarebbe vero
+  if (stato === "attiva" && N.iscrittoAltrove) return { stato: "altro-negozio", sub };
+  return { stato, sub };
+}
+
+/**
+ * Il riquadro «Notifiche» (titolare in «Oggi», dipendente in testa alla preparazione). Al primo uso legge lo stato e, se
+ * il telefono è già iscritto, rimanda in silenzio l'iscrizione al server: dopo un cambio di codice la riga vecchia è
+ * sparita, e così torna (stesso indirizzo, una riga sola).
+ * @param {any} api il client del banco (con chiaveNotifiche, iscriviNotifiche)
+ * @param {{ altroNegozio?: boolean }} [opz] supervisore in un negozio che non è Galatina: niente bottone né «Attive»
+ */
+export function riquadroNotifiche(api, opz = {}) {
+  N.api = api;
+  const altro = !!opz.altroNegozio;
+  const primo = !N.el;
+  if (primo) N.el = h("section", { class: "notifiche vetro", "aria-labelledby": "notifiche-titolo", hidden: true });
+  if (primo || altro !== N.altroNegozio) {
+    N.altroNegozio = altro;
+    const lettura = ++N.lettura;
+    leggiStatoNotifiche().then(({ stato, sub }) => {
+      if (lettura !== N.lettura) return;
+      N.stato = stato;
+      disegnaNotifiche();
+      if (primo && stato === "attiva" && sub) {
+        // 409: il telefono è iscritto per un altro negozio, che resta suo; qui niente «Attive», si dice com'è
+        N.api.iscriviNotifiche(sub).then((r) => {
+          if (esitoIscrizione(r) !== "altro-negozio") return;
+          N.iscrittoAltrove = true;
+          if (lettura !== N.lettura) return;
+          N.stato = "altro-negozio";
+          disegnaNotifiche();
+        }).catch(() => {});
+      }
+    });
+  }
+  return N.el;
+}
+
+/** Cambio di negozio del supervisore: un'attivazione rimasta a metà e il suo messaggio non restano nel negozio nuovo. */
+export function azzeraNotifiche() {
+  N.giro += 1;
+  N.inCorso = false;
+  N.messaggio = null;
+  disegnaNotifiche();
+}
+
+function disegnaNotifiche() {
+  const el = N.el;
+  if (!el) return;
+  el.hidden = N.stato === null;
+  if (N.stato === null) return;
+  const accese = N.stato === "attiva";
+  el.className = accese ? "notifiche vetro accese" : "notifiche vetro";
+  // replaceChildren del DOM scriverebbe «null» per i pezzi assenti: si tengono solo gli elementi
+  el.replaceChildren(...[
+    h("div", { class: "kicker" },
+      h("i", {}, icona(SVG.campanella)),
+      h("h3", { id: "notifiche-titolo" }, "Notifiche"),
+      accese ? h("span", { class: "acceso" }, "Attive") : null,
+    ),
+    h("p", {}, testoNotifiche(N.stato, dispositivoApple(navigator.userAgent, navigator.maxTouchPoints ?? 0))),
+    N.messaggio ? h("p", { class: "msg", role: "status" }, N.messaggio) : null,
+    N.stato === "da-attivare"
+      ? h("button", { class: "pill lime", type: "button", disabled: N.inCorso, "aria-busy": N.inCorso ? "true" : null, onclick: attivaNotifiche },
+        N.inCorso ? "Un momento..." : "Attivi le notifiche")
+      : null,
+  ].filter(Boolean));
+}
+
+/** La chiave dell'iscrizione esistente è quella del server? (se il server ha cambiato chiavi, l'iscrizione si rifà) */
+function stessaChiave(sub, byte) {
+  const k = sub?.options?.applicationServerKey;
+  if (!k) return false;
+  const a = new Uint8Array(k);
+  return a.length === byte.length && a.every((x, i) => x === byte[i]);
+}
+
+/** Il service worker pronto, entro 10 secondi. */
+function swPronto() {
+  return Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise((_, rifiuta) => setTimeout(() => rifiuta(new Error("service worker assente")), 10000)),
+  ]);
+}
+
+/** Tocco su «Attivi le notifiche». */
+async function attivaNotifiche() {
+  if (N.inCorso) return;
+  // il permesso si chiede per primo, ancora dentro il tocco: su iPhone, dopo un'attesa, il browser non lo chiede più
+  const chiesta = Promise.resolve(Notification.requestPermission());
+  const giro = N.giro;
+  N.inCorso = true;
+  N.messaggio = null;
+  disegnaNotifiche();
+  let messaggio = null;
+  try {
+    const permesso = (await chiesta) ?? Notification.permission;
+    if (permesso === "granted") messaggio = await iscriviTelefono();
+  } catch {
+    messaggio = ERRORE_NOTIFICHE;
+  }
+  if (giro !== N.giro) return; // il supervisore ha cambiato negozio nel frattempo
+  N.inCorso = false;
+  const lettura = ++N.lettura;
+  if (messaggio === ALTRO_NEGOZIO) {
+    // il telefono resta iscritto per l'altro negozio: qui né bottone né «Attive», solo il testo
+    N.iscrittoAltrove = true;
+    N.messaggio = null;
+    N.stato = "altro-negozio";
+    return disegnaNotifiche();
+  }
+  N.messaggio = messaggio;
+  const { stato } = await leggiStatoNotifiche();
+  if (lettura !== N.lettura) return;
+  N.stato = stato;
+  disegnaNotifiche();
+}
+
+/** Iscrive il telefono e lo dice al server; restituisce il messaggio da mostrare (null se è andato tutto bene). */
+async function iscriviTelefono() {
+  const k = await N.api.chiaveNotifiche();
+  if (!k.ok) return k.errore; // 503: «Le notifiche non sono ancora attive.»
+  const byte = chiaveInByte(k.dati.chiave);
+  const reg = await swPronto();
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && !stessaChiave(sub, byte)) {
+    await sub.unsubscribe().catch(() => {});
+    sub = null;
+  }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: byte });
+  const r = await N.api.iscriviNotifiche(sub);
+  const esito = esitoIscrizione(r);
+  if (esito === "fatta") return null;
+  // 409: l'iscrizione del telefono è quella di un altro negozio, che continua a riceverle: non si tocca
+  if (esito === "altro-negozio") return ALTRO_NEGOZIO;
+  // il server non l'ha registrata (per esempio 403 del supervisore fuori da Galatina): il telefono non resta iscritto
+  await sub.unsubscribe().catch(() => {});
+  return r.errore;
+}
+
+/**
+ * «Esci da questo telefono»: toglie l'iscrizione dal server e dal telefono. Non ferma mai l'uscita: ogni errore si
+ * ignora e dopo 4 secondi si esce comunque.
+ * @param {any} api
+ */
+export async function disiscriviTelefono(api) {
+  const lavoro = (async () => {
+    const sub = await iscrizioneAttuale();
+    if (!sub) return;
+    try {
+      await api.disiscriviNotifiche(sub.endpoint);
+    } catch {
+      // il server si pulisce comunque quando il codice cambia
+    }
+    await sub.unsubscribe();
+  })().catch(() => {});
+  await Promise.race([lavoro, new Promise((fatto) => setTimeout(fatto, ATTESA_USCITA_MS))]);
 }
 
 // ------------------------------------------------------------------ formati
@@ -415,11 +652,22 @@ export function apriPreparazione(ctx, ordine, azioni) {
 // ------------------------------------------------------------------ dipendente: elenco
 
 /**
+ * L'ordine della notifica fra quelli da preparare oggi. Se non c'è (per esempio un ordine per domani, che il dipendente
+ * vede solo quel giorno, o uno già preparato) il testo dice com'è, senza far credere che sia sparito.
+ * @param {{ id: string }[]} ordini @param {string} id
+ */
+export function ordineDaAprireDipendente(ordini, id) {
+  const ordine = ordini.find((x) => x.id === id) ?? null;
+  return { ordine, avviso: ordine ? null : "Questo ordine non è da preparare oggi." };
+}
+
+/**
  * Elenco degli ordini da preparare, aggiornato ogni 30 secondi.
  * @param {{ api: any; main: HTMLElement; basso: HTMLElement }} ctx
  * @param {any[]} primi ordini già letti all'avvio (da /p/ordini)
+ * @param {string | null} [daAprire] ordine della notifica toccata: si apre subito, se è fra quelli da preparare
  */
-export function avviaDipendente(ctx, primi) {
+export function avviaDipendente(ctx, primi, daAprire = null) {
   const D = { ordini: primi, dentro: false, errore: null };
 
   async function carica() {
@@ -450,6 +698,7 @@ export function avviaDipendente(ctx, primi) {
         h("strong", {}, "Da preparare"),
         h("span", {}, D.ordini.length ? "Tocchi un ordine per cominciare." : "Per ora non c'è niente da preparare."),
       ),
+      h("div", { class: "fascia-notifiche" }, riquadroNotifiche(ctx.api)),
       h("section", { class: "foglio" },
         h("div", { class: "dentro" },
           D.errore ? h("p", { class: "errore-box" }, D.errore) : null,
@@ -481,6 +730,11 @@ export function avviaDipendente(ctx, primi) {
   }
 
   elenco();
+  if (daAprire) {
+    const { ordine: o, avviso } = ordineDaAprireDipendente(D.ordini, daAprire);
+    if (o) entra(o);
+    else toast(avviso, "ok");
+  }
   setInterval(async () => {
     if (ctx.fermato?.() || D.dentro || occupato(ctx.main) || document.hidden) return;
     await carica();
