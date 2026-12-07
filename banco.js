@@ -34,6 +34,9 @@ import {
   numeroDaVerificareTesto,
   offertaToltaTesto,
   puoDareCodice,
+  puoVerificare,
+  testoConfermaVerifica,
+  testoEsitoVerifica,
   ordineDaIndirizzo,
   paginaSenzaCodice,
   prezzoFinale,
@@ -372,6 +375,7 @@ function statoIniziale() {
     segProd: "tutti",
     filtroProd: "",
     conferma: null, // { id, tipo: "annulla" | "riapri" } dell'ordine di cui si chiede conferma
+    verifica: null, // { chiave, clienteId, anteprima } riquadro «Numero verificato» aperto (chiave: id ordine o "cli:" + id cliente)
     inCorso: new Set(), // ordini o prodotti con una richiesta in corso
     mod: null, // { id, testo } prezzo in modifica
     pausaTesto: null,
@@ -468,6 +472,7 @@ function barra() {
 async function cambiaTab(id) {
   T.tab = id;
   T.conferma = null;
+  T.verifica = null;
   T.mod = null;
   T.aperto = null;
   T.evidenzia = null;
@@ -658,7 +663,7 @@ function ordini() {
   const fatti = () => chiusiDelGiorno(passato ? T.storico.ordini ?? [] : T.ordini, giorno, oggiData);
   const conta = (id) => id === "fatti" ? fatti().length : T.ordini.filter((o) => SEGMENTI[id].includes(o.stato)).length;
   const seg = (id, nome) =>
-    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.aperto = null; T.evidenzia = null; disegna(); } },
+    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.verifica = null; T.aperto = null; T.evidenzia = null; disegna(); } },
       `${nome} · ${conta(id)}`);
   const elenco = T.seg === "fatti" ? fatti() : T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
   const vuoto = { prep: "Nessun ordine da preparare.", giro: "Nessun ordine pronto o in giro.", fatti: "Nessun ordine chiuso oggi." };
@@ -793,10 +798,11 @@ function schedaOrdine(o) {
     az.push(tasto("Incassato POS", "lime", () => azione(o, () => api.incasso(o.id, "pos"), `Ordine n. ${o.numero} incassato con POS.`)));
   }
   // pesata sbagliata dopo «Ordine pronto»: si riapre finché non è incassato (il totale si ricalcola)
-  if (o.stato === "pronto" && !o.incassatoAlle) az.push(tasto("Riapri la preparazione", "chiara", () => { T.conferma = { id: o.id, tipo: "riapri" }; disegna(); }));
+  if (o.stato === "pronto" && !o.incassatoAlle) az.push(tasto("Riapri la preparazione", "chiara", () => { T.conferma = { id: o.id, tipo: "riapri" }; T.verifica = null; disegna(); }));
+  if (puoVerificare(o) && o.clienteId) az.push(tasto("Numero verificato", "chiara", () => chiediVerifica(o.id, o.clienteId)));
   const tel = soloCifre(o.telefono);
   if (tel) az.push(h("a", { class: "pill chiara", href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp"));
-  if (o.stato !== "consegnato" && o.stato !== "annullato") az.push(tasto("Annulla", "chiara", () => { T.conferma = { id: o.id, tipo: "annulla" }; disegna(); }));
+  if (o.stato !== "consegnato" && o.stato !== "annullato") az.push(tasto("Annulla", "chiara", () => { T.conferma = { id: o.id, tipo: "annulla" }; T.verifica = null; disegna(); }));
   else az.push(tastoDettaglio(o));
   const chiede = T.conferma?.id === o.id ? T.conferma.tipo : null;
 
@@ -827,6 +833,7 @@ function schedaOrdine(o) {
         ),
       )
       : null,
+    riquadroVerifica(o.id, occupatoQui),
     chiede === "riapri"
       ? h("div", { class: "conferma", role: "alertdialog", "aria-label": "Conferma riapertura" },
         h("p", {}, `Riaprire la preparazione dell'ordine n. ${o.numero}? Il totale finale si ricalcola quando torna pronto.`),
@@ -850,6 +857,63 @@ async function azione(o, chiamata, fatto) {
   if (r.ok) toast(fatto, "ok");
   else toast(r.errore);
   await Promise.all([caricaOrdini(), caricaOggi(), caricaStorico()]);
+  disegna();
+}
+
+/** Il riquadro di conferma di «Numero verificato», se è aperto per questa chiave (ordine o scheda cliente). */
+function riquadroVerifica(chiave, occupato) {
+  const V = T.verifica;
+  if (!V || V.chiave !== chiave) return null;
+  const t = testoConfermaVerifica(V.anteprima);
+  return h("div", { class: "conferma", role: "alertdialog", "aria-label": "Conferma numero verificato" },
+    h("p", {}, t.testo),
+    h("div", { class: "bt" },
+      h("button", { class: "pill scura", disabled: occupato, onclick: () => verifica(V) }, t.si),
+      h("button", { class: "pill chiara", onclick: () => { T.verifica = null; disegna(); } }, t.no),
+    ),
+  );
+}
+
+/** Tocco su «Numero verificato»: prima l'anteprima dal server (solo qui compare il nome del profilo vero), poi il riquadro. */
+async function chiediVerifica(chiave, clienteId) {
+  if (T.inCorso.has(chiave)) return;
+  T.inCorso.add(chiave);
+  T.conferma = null; // un solo riquadro di conferma alla volta
+  // dove si trovava il titolare al tocco: se nel frattempo ha cambiato scheda, la risposta tardiva non riapre nulla
+  const tab = T.tab, seg = T.seg, scelto = T.cli.scelto?.id ?? null;
+  disegna();
+  const r = await api.anteprimaVerifica(clienteId);
+  T.inCorso.delete(chiave);
+  const stessoPosto = T.tab === tab && T.seg === seg && (T.cli.scelto?.id ?? null) === scelto;
+  if (r.ok) {
+    if (stessoPosto) T.verifica = { chiave, clienteId, anteprima: r.dati };
+  } else {
+    T.verifica = null;
+    toast(r.errore);
+  }
+  disegna();
+}
+
+/** «Sì, unisci» / «Sì, conferma»: verifica il numero, mostra l'esito (o il testo del server) e rilegge ordini e clienti. */
+async function verifica(V) {
+  if (T.inCorso.has(V.chiave)) return;
+  T.inCorso.add(V.chiave);
+  disegna();
+  const r = await api.verificaNumero(V.clienteId);
+  T.inCorso.delete(V.chiave);
+  T.verifica = null;
+  if (r.ok) toast(testoEsitoVerifica(r.dati), "ok");
+  else toast(r.errore);
+  // la scheda si chiude solo se il profilo è davvero cambiato (esito o 404/409); con rete o server in errore resta aperta
+  const cambiato = r.ok || r.stato === 404 || r.stato === 409;
+  const C = T.cli;
+  if (cambiato && C.scelto?.id === V.clienteId) { // la scheda era di quel profilo: ora è cambiato, si torna all'elenco aggiornato
+    C.scelto = null;
+    C.codice = null;
+    C.ordini = null;
+    T.aperto = null;
+  }
+  await Promise.all([caricaOrdini(), caricaOggi(), caricaStorico(), cercaClienti()]);
   disegna();
 }
 
@@ -1346,7 +1410,7 @@ function schedaCliente(c) {
   const tel = soloCifre(c.telefono);
   const occupatoQui = T.inCorso.has(c.id);
   return [
-    testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; T.aperto = null; disegna(); }),
+    testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; T.aperto = null; T.verifica = null; disegna(); }),
     h("section", { class: "cli entra" },
       h("div", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
       h("div", {}, h("h3", {}, c.nome), h("p", {}, c.telefono ?? "senza telefono"), etichettaDaVerificare(c)),
@@ -1365,9 +1429,11 @@ function schedaCliente(c) {
           )) : null,
         h("div", { class: "bott" },
           puoDareCodice(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediCodice(c) }, C.codice ? "Nuovo codice" : "Codice per cambio telefono") : null,
+          puoVerificare(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediVerifica("cli:" + c.id, c.id) }, "Numero verificato") : null,
           tel ? h("a", { href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp") : null,
           tel ? h("a", { href: `tel:+${tel}` }, "Chiama") : null,
         ),
+        riquadroVerifica("cli:" + c.id, occupatoQui),
         ordiniDelCliente(),
       ),
     ),
@@ -1411,10 +1477,10 @@ async function avviaTitolare() {
   Promise.all([caricaOrdini(), caricaProposte()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
   // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
-    if (T.prep || T.conferma || T.mod || occupato(main) || document.hidden || decidendo()) return;
+    if (T.prep || T.conferma || T.verifica || T.mod || occupato(main) || document.hidden || decidendo()) return;
     if (T.tab !== "oggi" && T.tab !== "ordini") return;
     await Promise.all([caricaOggi(), caricaOrdini()]);
-    if (!T.prep && !T.conferma && !T.mod && !occupato(main)) disegna();
+    if (!T.prep && !T.conferma && !T.verifica && !T.mod && !occupato(main)) disegna();
   }, 30000);
 }
 

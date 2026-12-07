@@ -82,6 +82,10 @@ export function crea({ base, chiave, negozio, fetch }) {
     clienti: (q) => chiama("GET", "/t/clienti?" + new URLSearchParams({ q })),
     /** @param {string} id del cliente */
     codice: (id) => chiama("POST", "/t/cliente/codice", { id }),
+    /** Anteprima di «Numero verificato»: il profilo vero a cui passerebbe il numero (o null) e il telefono. @param {string} id del cliente provvisorio */
+    anteprimaVerifica: (id) => chiama("GET", "/t/cliente/verifica?" + new URLSearchParams({ id })),
+    /** «Numero verificato»: unisce il profilo provvisorio al vero o lo promuove. @param {string} id del cliente provvisorio */
+    verificaNumero: (id) => chiama("POST", "/t/cliente/verifica", { id }),
     /** Ultimi 20 ordini del cliente, completi, dal più recente. @param {string} id del cliente */
     ordiniCliente: (id) => chiama("GET", "/t/cliente/ordini?" + new URLSearchParams({ id })),
     /** Proposte di prezzo degli altri negozi da decidere, con il prezzo di qui. */
@@ -683,4 +687,26 @@ export function numeroDaVerificareTesto(x) {
 /** Il codice per cambio telefono si dà solo dal profilo vero: su un provvisorio il server risponde 409, quindi il pulsante non c'è. */
 export function puoDareCodice(c) {
   return !(c && c.daVerificare === true);
+}
+
+/** «Numero verificato» si offre su un ordine con l'etichetta (`numeroDaVerificare`) o su un cliente provvisorio (`daVerificare`). */
+export function puoVerificare(x) {
+  return !!x && (x.numeroDaVerificare === true || x.daVerificare === true);
+}
+
+/**
+ * Il riquadro di conferma di «Numero verificato», dall'anteprima del server `{ vero: { nome } | null, telefono }`.
+ * @returns {{ testo: string; si: string; no: string }}
+ */
+export function testoConfermaVerifica(anteprima) {
+  const domanda = "Ha sentito il cliente a questo numero o lo ha riconosciuto?";
+  if (anteprima?.vero?.nome) {
+    return { testo: `${domanda} Ordini e telefono passano al profilo di ${anteprima.vero.nome}.`, si: "Sì, unisci", no: "Annulla" };
+  }
+  return { testo: `${domanda} Il profilo diventa quello del numero ${anteprima?.telefono ?? ""}.`, si: "Sì, conferma", no: "Annulla" };
+}
+
+/** L'esito mostrato dopo la verifica: `unito` nomina il profilo vero, `promosso` no. @param {{ esito?: string; nome?: string; ordini?: number } | null} r */
+export function testoEsitoVerifica(r) {
+  return r?.esito === "unito" && r.nome ? `Numero verificato: ordini passati al profilo di ${r.nome}.` : "Numero verificato.";
 }
