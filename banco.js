@@ -31,7 +31,9 @@ import {
   NEGOZIO_PRINCIPALE,
   negozioIniziale,
   nomeBreve,
+  numeroDaVerificareTesto,
   offertaToltaTesto,
+  puoDareCodice,
   ordineDaIndirizzo,
   paginaSenzaCodice,
   prezzoFinale,
@@ -718,6 +720,12 @@ async function caricaStorico() {
   if (T.tab === "ordini" && !T.prep && !occupato(main)) disegna();
 }
 
+/** Etichetta «numero da verificare» (ordini e clienti provvisori); null se il profilo è vero. */
+function etichettaDaVerificare(x) {
+  const t = numeroDaVerificareTesto(x);
+  return t ? h("span", { class: "stato-et giallo da-verificare" }, t) : null;
+}
+
 /** Etichetta dello stato di un ordine, come la vede il titolare. */
 function etichettaStato(o) {
   if (o.stato === "consegnato") return o.modalita === "ritiro" ? "Ritirato" : "Consegnato";
@@ -733,6 +741,7 @@ function dettaglio(o) {
   const det = dettaglioOrdine(o);
   const soldi = (c) => c === null ? "—" : formatoPrezzo(c);
   return h("div", { class: "dett", role: "region", "aria-label": `Dettaglio dell'ordine n. ${o.numero}` },
+    etichettaDaVerificare(o),
     h("ul", {},
       det.righe.map((r) =>
         h("li", { class: r.esito === "Mancante" || r.esito === "Non preparata" ? "manca" : "" },
@@ -803,6 +812,7 @@ function schedaOrdine(o) {
     consegnaTesto(o) ? h("p", { class: "info" }, consegnaTesto(o)) : null,
     o.note ? h("p", { class: "nota" }, o.note) : null,
     h("span", { class: classeEt }, etichetta),
+    etichettaDaVerificare(o),
     o.incassatoAlle
       ? h("span", { class: "stato-et", style: "margin-left:6px" }, `Incassato ${o.incassoMetodo === "pos" ? "con POS" : "in contanti"} alle ${oraTesto(o.incassatoAlle)}`)
       : null,
@@ -1276,7 +1286,7 @@ function elencoClienti() {
   return C.elenco.map((c) =>
     h("button", { class: "cl", onclick: () => apriCliente(c) },
       h("span", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
-      h("span", { style: "min-width:0" }, h("strong", {}, c.nome), h("span", {}, c.telefono ?? "senza telefono")),
+      h("span", { style: "min-width:0" }, h("strong", {}, c.nome), h("span", {}, c.telefono ?? "senza telefono"), etichettaDaVerificare(c)),
       h("span", { class: "freccia", "aria-hidden": "true" }, "›"),
     )
   );
@@ -1339,11 +1349,11 @@ function schedaCliente(c) {
     testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; T.aperto = null; disegna(); }),
     h("section", { class: "cli entra" },
       h("div", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
-      h("div", {}, h("h3", {}, c.nome), h("p", {}, c.telefono ?? "senza telefono")),
+      h("div", {}, h("h3", {}, c.nome), h("p", {}, c.telefono ?? "senza telefono"), etichettaDaVerificare(c)),
     ),
     h("section", { class: "foglio" },
       h("div", { class: "dentro" },
-        C.codice
+        puoDareCodice(c) ? (C.codice
           ? h("div", { class: "box", role: "status" },
             h("h5", {}, "Codice per cambio telefono"),
             h("p", { class: "codice" }, `${C.codice.codice.slice(0, 3)} ${C.codice.codice.slice(3)}`),
@@ -1352,9 +1362,9 @@ function schedaCliente(c) {
           : h("div", { class: "box" },
             h("h5", {}, "Ha cambiato telefono?"),
             h("p", {}, "Con il codice il cliente ritrova il suo profilo sul telefono nuovo. Vale 15 minuti e si usa una volta."),
-          ),
+          )) : null,
         h("div", { class: "bott" },
-          h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediCodice(c) }, C.codice ? "Nuovo codice" : "Codice per cambio telefono"),
+          puoDareCodice(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediCodice(c) }, C.codice ? "Nuovo codice" : "Codice per cambio telefono") : null,
           tel ? h("a", { href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp") : null,
           tel ? h("a", { href: `tel:+${tel}` }, "Chiama") : null,
         ),

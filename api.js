@@ -669,3 +669,18 @@ export function dettaglioOrdine(o) {
   const consegnaCent = finale === null ? null : finale > 0 && o.modalita === "consegna" ? o.costoConsegnaCent : 0;
   return { righe, consegnaCent, totaleFinaleCent: finale, incasso: incassoTesto(o) };
 }
+
+/**
+ * L'etichetta «numero da verificare» di un ordine (`numeroDaVerificare`) o di un cliente (`daVerificare`): il profilo è
+ * provvisorio, il numero è quello scritto dal cliente e nessuno l'ha ancora controllato. Altrimenti, o con risposte
+ * vecchie senza il campo, null.
+ * @param {{ numeroDaVerificare?: boolean; daVerificare?: boolean } | null | undefined} x
+ */
+export function numeroDaVerificareTesto(x) {
+  return x && (x.numeroDaVerificare === true || x.daVerificare === true) ? "numero da verificare" : null;
+}
+
+/** Il codice per cambio telefono si dà solo dal profilo vero: su un provvisorio il server risponde 409, quindi il pulsante non c'è. */
+export function puoDareCodice(c) {
+  return !(c && c.daVerificare === true);
+}

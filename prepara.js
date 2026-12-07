@@ -11,6 +11,7 @@ import {
   quantitaRigaTesto,
   quantitaTesto,
   statoNotifiche,
+  numeroDaVerificareTesto,
 } from "./api.js";
 
 // ------------------------------------------------------------------ attrezzi DOM (usati anche da banco.js)
@@ -398,6 +399,7 @@ export function apriPreparazione(ctx, ordine, azioni) {
       testa("Prepara", azioni.indietro, h("span", { class: "indietro vetro", style: "width:auto;padding:0 13px;border-radius:99px;font:700 12px Figtree" }, `n. ${o.numero}`)),
       h("section", { class: "avanz entra" },
         h("strong", {}, `${o.nome} · ${o.modalita === "ritiro" ? "ritiro" : "consegna"} ${o.fascia}`),
+        numeroDaVerificareTesto(o) ? h("span", {}, numeroDaVerificareTesto(o)) : null,
         h("span", {}, `${pronte} su ${plurale(o.righe.length, "prodotto", "prodotti")} ${o.righe.length === 1 ? "fatto" : "fatti"}`),
         h("div", { class: "barra", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(perc) }, h("i", { style: `width:${perc}%` })),
       ),
@@ -709,6 +711,7 @@ export function avviaDipendente(ctx, primi, daAprire = null) {
                 riquadroOra(o),
                 h("div", { class: "chi" }, h("strong", {}, o.nome), h("span", {}, modalitaTesto(o))),
               ),
+              numeroDaVerificareTesto(o) ? h("span", { class: "stato-et giallo da-verificare" }, numeroDaVerificareTesto(o)) : null,
               h("p", { class: "info" }, quandoTesto(o, oggi)),
               o.note ? h("p", { class: "nota" }, o.note) : null,
               o.stato === "in_preparazione" ? h("span", { class: "stato-et giallo" }, "In preparazione") : null,
