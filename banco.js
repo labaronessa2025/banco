@@ -375,7 +375,7 @@ function statoIniziale() {
     segProd: "tutti",
     filtroProd: "",
     conferma: null, // { id, tipo: "annulla" | "riapri" } dell'ordine di cui si chiede conferma
-    verifica: null, // { chiave, clienteId, anteprima } riquadro «Numero verificato» aperto (chiave: id ordine o "cli:" + id cliente)
+    verifica: null, // { chiave, clienteId, nome, anteprima } riquadro «Numero verificato» aperto (chiave: id ordine o "cli:" + id cliente)
     inCorso: new Set(), // ordini o prodotti con una richiesta in corso
     mod: null, // { id, testo } prezzo in modifica
     pausaTesto: null,
@@ -799,7 +799,7 @@ function schedaOrdine(o) {
   }
   // pesata sbagliata dopo «Ordine pronto»: si riapre finché non è incassato (il totale si ricalcola)
   if (o.stato === "pronto" && !o.incassatoAlle) az.push(tasto("Riapri la preparazione", "chiara", () => { T.conferma = { id: o.id, tipo: "riapri" }; T.verifica = null; disegna(); }));
-  if (puoVerificare(o) && o.clienteId) az.push(tasto("Numero verificato", "chiara", () => chiediVerifica(o.id, o.clienteId)));
+  if (puoVerificare(o) && o.clienteId) az.push(tasto("Numero verificato", "chiara", () => chiediVerifica(o.id, o.clienteId, o.nome)));
   const tel = soloCifre(o.telefono);
   if (tel) az.push(h("a", { class: "pill chiara", href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp"));
   if (o.stato !== "consegnato" && o.stato !== "annullato") az.push(tasto("Annulla", "chiara", () => { T.conferma = { id: o.id, tipo: "annulla" }; T.verifica = null; disegna(); }));
@@ -864,7 +864,7 @@ async function azione(o, chiamata, fatto) {
 function riquadroVerifica(chiave, occupato) {
   const V = T.verifica;
   if (!V || V.chiave !== chiave) return null;
-  const t = testoConfermaVerifica(V.anteprima);
+  const t = testoConfermaVerifica(V.anteprima, V.nome);
   return h("div", { class: "conferma", role: "alertdialog", "aria-label": "Conferma numero verificato" },
     h("p", {}, t.testo),
     h("div", { class: "bt" },
@@ -875,7 +875,7 @@ function riquadroVerifica(chiave, occupato) {
 }
 
 /** Tocco su «Numero verificato»: prima l'anteprima dal server (solo qui compare il nome del profilo vero), poi il riquadro. */
-async function chiediVerifica(chiave, clienteId) {
+async function chiediVerifica(chiave, clienteId, nome) {
   if (T.inCorso.has(chiave)) return;
   T.inCorso.add(chiave);
   T.conferma = null; // un solo riquadro di conferma alla volta
@@ -886,7 +886,7 @@ async function chiediVerifica(chiave, clienteId) {
   T.inCorso.delete(chiave);
   const stessoPosto = T.tab === tab && T.seg === seg && (T.cli.scelto?.id ?? null) === scelto;
   if (r.ok) {
-    if (stessoPosto) T.verifica = { chiave, clienteId, anteprima: r.dati };
+    if (stessoPosto) T.verifica = { chiave, clienteId, nome, anteprima: r.dati };
   } else {
     T.verifica = null;
     toast(r.errore);
@@ -1429,7 +1429,7 @@ function schedaCliente(c) {
           )) : null,
         h("div", { class: "bott" },
           puoDareCodice(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediCodice(c) }, C.codice ? "Nuovo codice" : "Codice per cambio telefono") : null,
-          puoVerificare(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediVerifica("cli:" + c.id, c.id) }, "Numero verificato") : null,
+          puoVerificare(c) ? h("button", { class: "p", disabled: occupatoQui, onclick: () => chiediVerifica("cli:" + c.id, c.id, c.nome) }, "Numero verificato") : null,
           tel ? h("a", { href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp") : null,
           tel ? h("a", { href: `tel:+${tel}` }, "Chiama") : null,
         ),

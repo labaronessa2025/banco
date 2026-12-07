@@ -694,16 +694,27 @@ export function puoVerificare(x) {
   return !!x && (x.numeroDaVerificare === true || x.daVerificare === true);
 }
 
+/** Un cellulare italiano «+393331234567» diventa «+39 333 123 4567»; ogni altro numero resta com'è. @param {string} t */
+export function telefonoLeggibile(t) {
+  const m = /^\+39(\d{3})(\d{3})(\d{4})$/.exec(t);
+  return m ? `+39 ${m[1]} ${m[2]} ${m[3]}` : t;
+}
+
 /**
- * Il riquadro di conferma di «Numero verificato», dall'anteprima del server `{ vero: { nome } | null, telefono }`.
+ * Il riquadro di conferma di «Numero verificato», dall'anteprima del server `{ vero: { nome } | null, telefono }` e dal nome
+ * che il cliente ha scritto nel profilo provvisorio: prima chi ha scritto quale numero, poi la domanda e dove passa il profilo.
+ * @param {string} [nomeCliente] nome del profilo provvisorio
  * @returns {{ testo: string; si: string; no: string }}
  */
-export function testoConfermaVerifica(anteprima) {
-  const domanda = "Ha sentito il cliente a questo numero o lo ha riconosciuto?";
+export function testoConfermaVerifica(anteprima, nomeCliente) {
+  const nome = (nomeCliente ?? "").trim();
+  const tel = telefonoLeggibile(anteprima?.telefono ?? "");
+  const chi = `${nome ? `${nome} ha` : "Il cliente ha"} indicato il numero ${tel}.`;
+  const domanda = `${chi} Ha sentito il cliente a questo numero o lo ha riconosciuto?`;
   if (anteprima?.vero?.nome) {
     return { testo: `${domanda} Ordini e telefono passano al profilo di ${anteprima.vero.nome}.`, si: "Sì, unisci", no: "Annulla" };
   }
-  return { testo: `${domanda} Il profilo diventa quello del numero ${anteprima?.telefono ?? ""}.`, si: "Sì, conferma", no: "Annulla" };
+  return { testo: `${domanda} Il profilo diventa quello di questo numero.`, si: "Sì, conferma", no: "Annulla" };
 }
 
 /** L'esito mostrato dopo la verifica: `unito` nomina il profilo vero, `promosso` no. @param {{ esito?: string; nome?: string; ordini?: number } | null} r */
