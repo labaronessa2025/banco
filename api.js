@@ -99,6 +99,14 @@ export function crea({ base, chiave, negozio, fetch }) {
     offerta: (campi) => chiama("POST", "/t/offerta", campi),
     /** «Arrivato oggi» acceso o spento. @param {string} prodottoId @param {boolean} arrivato */
     arrivato: (prodottoId, arrivato) => chiama("POST", "/t/arrivato", { prodottoId, arrivato }),
+    /** Anteprima di «Avvisa i clienti»: la notifica di oggi (o null) e quanti la riceveranno. Solo titolare. */
+    anteprimaAvviso: () => chiama("GET", "/t/avvisa-clienti"),
+    /**
+     * Manda la notifica di oggi; lo stesso `idInvio` ripetuto non rimanda nulla (`nuovo: false`). `firma` è quella
+     * dell'anteprima vista: se nel frattempo le offerte sono cambiate il server risponde 409 e non manda nulla.
+     * @param {string} idInvio @param {string} firma
+     */
+    avvisaClienti: (idInvio, firma) => chiama("POST", "/t/avvisa-clienti", { idInvio, firma }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -141,6 +149,12 @@ export function crea({ base, chiave, negozio, fetch }) {
 
 /** Il negozio di Raffaele: il supervisore riceve le notifiche solo di questo (come NEGOZIO_PRINCIPALE di comuni.ts). */
 export const NEGOZIO_PRINCIPALE = "galatina";
+
+/**
+ * Il supervisore dentro un negozio che non è Galatina: lì notifiche e «Avvisa i clienti» sono del solo titolare.
+ * @param {string} ruolo @param {string | null} negozioId
+ */
+export const altroNegozio = (ruolo, negozioId) => ruolo === "supervisore" && negozioId !== NEGOZIO_PRINCIPALE;
 
 /**
  * Cosa mostra il riquadro «Notifiche». Il supervisore dentro un negozio che non è Galatina (`altroNegozio`) non riceve
@@ -720,4 +734,35 @@ export function testoConfermaVerifica(anteprima, nomeCliente) {
 /** L'esito mostrato dopo la verifica: `unito` nomina il profilo vero, `promosso` no. @param {{ esito?: string; nome?: string; ordini?: number } | null} r */
 export function testoEsitoVerifica(r) {
   return r?.esito === "unito" && r.nome ? `Numero verificato: ordini passati al profilo di ${r.nome}.` : "Numero verificato.";
+}
+
+// ---- «Avvisa i clienti»: testi puri
+
+/** @param {number} n */
+const clientiTesto = (n) => `${n} ${n === 1 ? "cliente" : "clienti"}`;
+
+/**
+ * Chi riceverà la notifica, dall'anteprima `{ destinatari, oltreTetto }`; se qualcuno ha già due promozioni da lunedì lo dice.
+ * @param {{ destinatari?: number; oltreTetto?: number } | null | undefined} a
+ */
+export function testoDestinatari(a) {
+  const n = a?.destinatari ?? 0;
+  const m = a?.oltreTetto ?? 0;
+  const chi = n === 0 ? "Nessun cliente la riceverà." : n === 1 ? "La riceverà 1 cliente." : `La riceveranno ${n} clienti.`;
+  return m > 0 ? `${chi} ${m} ${m === 1 ? "ha" : "hanno"} già ricevuto due avvisi questa settimana.` : chi;
+}
+
+/** Il riquadro di conferma prima dell'invio. @param {number} n destinatari */
+export function testoConfermaAvviso(n) {
+  return { testo: `Mandare la notifica a ${clientiTesto(n)}? Non si può annullare.`, si: "Sì, manda", no: "Annulla" };
+}
+
+/** Il tasto è acceso solo se c'è una notifica da mandare e almeno un cliente che la riceve. @param {any} a */
+export function puoAvvisare(a) {
+  return !!a && !!a.notifica && (a.destinatari ?? 0) > 0;
+}
+
+/** L'esito dell'invio: `nuovo: false` è una ripetizione dello stesso invio, mai «0 clienti». @param {{ nuovo?: boolean; clienti?: number; telefoni?: number } | null} r */
+export function testoEsitoAvviso(r) {
+  return r?.nuovo === false ? "Questa notifica era già partita." : `Notifica mandata a ${clientiTesto(r?.clienti ?? 0)}.`;
 }

@@ -28,7 +28,7 @@ import {
   grammiDaTesto,
   indirizzoOrdineDaMessaggio,
   kgCirca,
-  NEGOZIO_PRINCIPALE,
+  altroNegozio,
   negozioIniziale,
   nomeBreve,
   numeroDaVerificareTesto,
@@ -37,6 +37,10 @@ import {
   puoVerificare,
   testoConfermaVerifica,
   testoEsitoVerifica,
+  testoDestinatari,
+  testoConfermaAvviso,
+  testoEsitoAvviso,
+  puoAvvisare,
   ordineDaIndirizzo,
   paginaSenzaCodice,
   prezzoFinale,
@@ -386,6 +390,8 @@ function statoIniziale() {
     aperto: null, // id dell'ordine chiuso di cui si guarda il dettaglio (Fatti o scheda del cliente)
     prep: false,
     evidenzia: null, // id dell'ordine aperto dalla notifica, evidenziato in «Ordini»
+    // «Avvisa i clienti»: anteprima del server, conferma aperta, idInvio (creato alla conferma, riusato a ogni ripetizione)
+    avviso: { anteprima: null, errore: null, conferma: false, idInvio: null, firma: null, esito: null },
     // proposte di prezzo ricevute: quelle in attesa dal server più quelle appena decise, che mostrano l'esito
     proposte: [],
   };
@@ -425,6 +431,29 @@ async function caricaProposte() {
   const decise = T.proposte.filter((p) => p.esito);
   T.proposte = [...decise, ...r.dati.proposte.filter((p) => !decise.some((x) => x.id === p.id))];
   contaProposte(); // l'elenco è più fresco del conteggio di /t/oggi letto prima
+}
+/**
+ * L'anteprima di «Avvisa i clienti». Un'anteprima con un'altra notifica di quella per cui c'è un idInvio ne vuole uno nuovo;
+ * con la stessa lo tiene, così una ripetizione dopo un errore di rete non rimanda.
+ */
+async function caricaAvviso() {
+  const A = T.avviso;
+  // il supervisore dentro l'altro negozio non vede «Avvisa i clienti» (il server risponderebbe 403)
+  if (altroNegozio(ruolo, negozioId)) {
+    A.anteprima = null;
+    A.errore = null;
+    return true;
+  }
+  const r = await api.anteprimaAvviso();
+  if (r.ok) {
+    A.anteprima = r.dati;
+    A.errore = null;
+    if (A.idInvio && A.firma !== (r.dati.firma ?? null)) A.idInvio = null;
+  } else {
+    A.anteprima = null;
+    A.errore = r.errore;
+  }
+  return r.ok;
 }
 async function caricaOrdini() {
   const r = await api.ordini();
@@ -479,7 +508,11 @@ async function cambiaTab(id) {
   T.proposte = T.proposte.filter((p) => !p.esito); // l'esito si vede finché non si cambia pagina
   disegna();
   window.scrollTo(0, 0);
-  if (id === "oggi") await Promise.all([caricaOggi(), caricaOrdini()]);
+  if (id === "oggi") {
+    T.avviso.esito = null;
+    T.avviso.conferma = false;
+    await Promise.all([caricaOggi(), caricaOrdini(), caricaAvviso()]);
+  }
   if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico()]);
   if (id === "prodotti" && !T.prodotti) await caricaProdotti();
   if (T.tab === id && !occupato(main)) disegna();
@@ -537,7 +570,8 @@ function oggi() {
           h("div", { class: "bt" }, h("button", { class: "pill", style: "background:#fff;color:#c2470f", onclick: () => cambiaTab("ordini") }, "Apra gli ordini")),
         )
         : null,
-      riquadroNotifiche(api, { altroNegozio: ruolo === "supervisore" && negozioId !== NEGOZIO_PRINCIPALE }),
+      riquadroAvvisa(),
+      riquadroNotifiche(api, { altroNegozio: altroNegozio(ruolo, negozioId) }),
       h("button", {
         class: g.pausa ? "rigav in-pausa" : "rigav vetro",
         role: "switch",
@@ -578,6 +612,86 @@ function riquadroProposte() {
   return h("div", { class: "proposte vetro", role: "region", "aria-label": "Proposte di prezzo" },
     h("div", { class: "kicker" }, "Proposte di prezzo", daDecidere ? h("span", { class: "conta" }, String(daDecidere)) : null),
     ...T.proposte.map(schedaProposta));
+}
+
+/** Riquadro «Avvisa i clienti» di «Oggi» (solo titolare): la notifica come la vedrà il cliente, quanti la ricevono, il tasto. */
+function riquadroAvvisa() {
+  if (altroNegozio(ruolo, negozioId)) return null;
+  const A = T.avviso;
+  const inInvio = T.inCorso.has("avviso");
+  const n = A.anteprima?.destinatari ?? 0;
+  const corpo = [];
+  if (A.errore) {
+    corpo.push(h("p", { class: "riga", role: "status" }, A.errore));
+  } else if (!A.anteprima) {
+    corpo.push(h("p", { class: "riga" }, "Un momento..."));
+  } else if (!A.anteprima.notifica) {
+    corpo.push(h("p", { class: "riga" }, "Oggi non ci sono offerte né arrivi da segnalare."));
+  } else {
+    corpo.push(
+      h("div", { class: "prop" },
+        h("strong", { class: "nome" }, A.anteprima.notifica.titolo),
+        h("p", { class: "riga" }, A.anteprima.notifica.testo)),
+      h("p", { class: "riga" }, testoDestinatari(A.anteprima)),
+    );
+  }
+  if (A.esito) corpo.push(h("p", { class: A.esito.ok ? "esito" : "esito no", role: "status" }, A.esito.testo));
+  if (A.conferma && puoAvvisare(A.anteprima)) {
+    const t = testoConfermaAvviso(n);
+    corpo.push(h("div", { class: "conferma", role: "alertdialog", "aria-label": "Conferma avviso ai clienti" },
+      h("p", {}, t.testo),
+      h("div", { class: "bt" },
+        h("button", { class: "pill scura", disabled: inInvio, onclick: () => mandaAvviso() }, t.si),
+        h("button", { class: "pill chiara", disabled: inInvio, onclick: () => { T.avviso.conferma = false; disegna(); } }, t.no),
+      ),
+    ));
+  } else {
+    corpo.push(h("div", { class: "bt" },
+      h("button", { class: "pill lime", disabled: !puoAvvisare(A.anteprima) || inInvio, onclick: () => chiediAvviso() }, n > 0 ? `Avvisa ${plurale(n, "cliente", "clienti")}` : "Avvisa i clienti"),
+    ));
+  }
+  return h("div", { class: "proposte vetro", role: "region", "aria-label": "Avvisa i clienti" },
+    h("div", { class: "kicker" }, "Avvisa i clienti"), ...corpo);
+}
+
+/** Tocco su «Avvisa N clienti»: apre la conferma e crea l'idInvio (una volta per notifica: i tocchi dopo lo riusano). */
+function chiediAvviso() {
+  const A = T.avviso;
+  if (!puoAvvisare(A.anteprima) || T.inCorso.has("avviso")) return;
+  A.idInvio ??= crypto.randomUUID();
+  A.firma = A.anteprima.firma ?? null; // la firma del server: col «Sì, manda» parte solo questa notifica
+  A.conferma = true;
+  A.esito = null;
+  disegna();
+}
+
+/** «Sì, manda»: un solo invio alla volta, sempre con lo stesso idInvio finché l'invio non riesce. */
+async function mandaAvviso() {
+  const A = T.avviso;
+  if (T.inCorso.has("avviso")) return;
+  if (!A.idInvio) return;
+  T.inCorso.add("avviso");
+  disegna();
+  const r = await api.avvisaClienti(A.idInvio, A.firma);
+  T.inCorso.delete("avviso");
+  if (r.ok) {
+    A.esito = { ok: true, testo: testoEsitoAvviso(r.dati) };
+    A.conferma = false;
+    A.idInvio = null;
+    A.firma = null;
+  } else if (r.stato === 0 || r.stato >= 500) {
+    // rete o server: la conferma resta aperta e un nuovo tocco riusa lo stesso idInvio
+    A.esito = { ok: false, testo: r.errore };
+  } else {
+    // rifiutato (per esempio 409: nel frattempo non c'è più nulla da segnalare, o le offerte sono cambiate): il
+    // messaggio del server resta e l'anteprima si ricarica qui sotto, da riconfermare con un nuovo idInvio
+    A.esito = { ok: false, testo: r.errore };
+    A.conferma = false;
+    A.idInvio = null;
+    A.firma = null;
+  }
+  await caricaAvviso();
+  disegna();
 }
 
 function schedaProposta(p) {
@@ -1474,13 +1588,13 @@ async function avviaTitolare() {
   }
   disegna();
   if (T.evidenzia) scorriAllEvidenziato();
-  Promise.all([caricaOrdini(), caricaProposte()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
+  Promise.all([caricaOrdini(), caricaProposte(), caricaAvviso()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
   // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
-    if (T.prep || T.conferma || T.verifica || T.mod || occupato(main) || document.hidden || decidendo()) return;
+    if (T.prep || T.conferma || T.verifica || T.mod || T.avviso.conferma || occupato(main) || document.hidden || decidendo()) return;
     if (T.tab !== "oggi" && T.tab !== "ordini") return;
-    await Promise.all([caricaOggi(), caricaOrdini()]);
-    if (!T.prep && !T.conferma && !T.verifica && !T.mod && !occupato(main)) disegna();
+    await Promise.all([caricaOggi(), caricaOrdini(), ...(T.tab === "oggi" ? [caricaAvviso()] : [])]);
+    if (!T.prep && !T.conferma && !T.verifica && !T.mod && !T.avviso.conferma && !occupato(main)) disegna();
   }, 30000);
 }
 
