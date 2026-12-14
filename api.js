@@ -6,6 +6,7 @@ export const BASE_PRODUZIONE = "https://wbcszvjszruatmpigncd.supabase.co/functio
 export const ERRORE_RETE = "Non c'è rete. Riprovi fra poco.";
 export const ERRORE_GENERICO = "Qualcosa non ha funzionato. Riprovi fra poco.";
 const ATTESA_MS = 15000;
+const ATTESA_FOTO_MS = 60000; // una foto fino a 1 MB (circa 1,4 MB in base64) su una rete lenta del negozio
 const MAX_QTA_REALE = 60000; // come rotte_banco.ts
 const MAX_PREZZO_CENT = 100000; // come rotte_banco.ts
 
@@ -19,16 +20,17 @@ export function crea({ base, chiave, negozio, fetch }) {
   let scelto = negozio || null;
   /**
    * @param {string} metodo @param {string} percorso @param {unknown} [corpo] @param {boolean} [conChiave]
+   * @param {number} [attesa] millisecondi prima di arrendersi (le foto ne hanno di più)
    * @returns {Promise<any>}
    */
-  async function chiama(metodo, percorso, corpo, conChiave = true) {
+  async function chiama(metodo, percorso, corpo, conChiave = true, attesa = ATTESA_MS) {
     /** @type {Record<string, string>} */
     const headers = {};
     if (conChiave && chiave) headers["x-app-key"] = chiave;
     if (conChiave && scelto) headers["x-app-negozio"] = scelto;
     if (corpo !== undefined) headers["content-type"] = "application/json";
     const ctrl = typeof AbortController === "function" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), ATTESA_MS) : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), attesa) : null;
     /** @type {Response} */
     let r;
     try {
@@ -107,6 +109,42 @@ export function crea({ base, chiave, negozio, fetch }) {
      * @param {string} idInvio @param {string} firma
      */
     avvisaClienti: (idInvio, firma) => chiama("POST", "/t/avvisa-clienti", { idInvio, firma }),
+    // ---- sezione Negozio (titolare; il supervisore solo dentro Galatina, altrimenti il server risponde 403)
+    /** Banco in foto con tutti i cartellini (ognuno con `inVendita`), storie valide e `richiesteNuove`. */
+    negozio: () => chiama("GET", "/t/negozio"),
+    /**
+     * Foto del banco nella posizione 1-4 (sostituisce quella che c'era, con i suoi cartellini). Si chiama solo dopo la
+     * spunta «In questa foto non ci sono persone riconoscibili»: per questo `senzaPersone` è sempre vero.
+     * @param {{ posizione: number; jpeg: string; larghezza: number; altezza: number }} f jpeg in base64
+     */
+    pubblicaFotoBanco: (f) =>
+      chiama("POST", "/t/negozio/foto", {
+        posizione: f.posizione, jpeg: f.jpeg, larghezza: f.larghezza, altezza: f.altezza, senzaPersone: true,
+      }, true, ATTESA_FOTO_MS),
+    /** @param {string} id della foto */
+    togliFotoBanco: (id) => chiama("DELETE", "/t/negozio/foto", { id }),
+    /**
+     * Sostituisce l'insieme intero dei cartellini della foto: si mandano tutti, anche quelli non in vendita, tranne quelli
+     * di prodotti che il negozio non ha più (`noti`, vedi cartelliniDaSalvare).
+     * @param {string} fotoId @param {{ prodottoId: string; x: number; y: number; inVendita?: boolean }[]} cartellini
+     * @param {Set<string> | null} [noti]
+     */
+    salvaCartellini: (fotoId, cartellini, noti = null) =>
+      chiama("POST", "/t/negozio/cartellini", { fotoId, cartellini: cartelliniDaSalvare(cartellini, noti) }),
+    /**
+     * Storia di 24 ore; come per il banco, solo dopo la spunta.
+     * @param {{ categoria: "raffaele" | "laboratorio"; testo: string; jpeg: string; larghezza: number; altezza: number }} s
+     */
+    nuovaStoria: (s) =>
+      chiama("POST", "/t/storia", {
+        categoria: s.categoria, testo: s.testo, jpeg: s.jpeg, larghezza: s.larghezza, altezza: s.altezza, senzaPersone: true,
+      }, true, ATTESA_FOTO_MS),
+    /** @param {string} id della storia */
+    togliStoria: (id) => chiama("DELETE", "/t/storia", { id }),
+    /** «Cosa vorresti trovare» dei clienti: nome, testo, giorno, letta. */
+    richieste: () => chiama("GET", "/t/richieste"),
+    /** @param {number[]} ids */
+    richiesteLette: (ids) => chiama("POST", "/t/richieste/lette", { ids }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -766,3 +804,218 @@ export function puoAvvisare(a) {
 export function testoEsitoAvviso(r) {
   return r?.nuovo === false ? "Questa notifica era già partita." : `Notifica mandata a ${clientiTesto(r?.clienti ?? 0)}.`;
 }
+
+// ---- sezione Negozio: calcoli puri (il disegno è in banco.js)
+
+export const LATO_BANCO = 1600; // lato lungo delle foto del banco
+export const LATO_STORIA = 1080; // lato lungo delle storie
+export const QUALITA_FOTO = 0.82;
+export const MAX_BYTE_FOTO = 1048576; // come il server e l'archivio app-negozio
+export const MAX_CARTELLINI = 40; // come rotte_banco.ts
+export const MAX_TESTO_STORIA = 140; // come rotte_banco.ts
+export const MAX_STORIE = 10; // come rotte_banco.ts
+export const POSIZIONI_BANCO = 4; // come rotte_banco.ts
+const LATO_MIN = 200; // lati ammessi dal server: da 200 a 4000 pixel
+const LATO_MAX = 4000;
+const LATO_ULTIMO = 600; // sotto, una foto del banco non si legge più: meglio dirlo che mandarla
+const MAX_PROVENIENZA = 60;
+const MAX_RICHIESTE_LETTE = 200;
+const DURATA_STORIA_MS = 24 * 60 * 60_000;
+
+/**
+ * Misure della foto rimpicciolita: lato lungo al massimo `lato`, stessa proporzione, pixel interi; una foto già piccola
+ * resta com'è (mai ingrandire).
+ * @param {number} larghezza @param {number} altezza @param {number} lato
+ * @returns {{ larghezza: number; altezza: number }}
+ */
+export function ridimensiona(larghezza, altezza, lato) {
+  const lungo = Math.max(larghezza, altezza);
+  if (lungo <= lato) return { larghezza: Math.round(larghezza), altezza: Math.round(altezza) };
+  const k = lato / lungo;
+  return { larghezza: Math.round(larghezza * k), altezza: Math.round(altezza * k) };
+}
+
+/** Lati fra 200 e 4000 pixel, come vuole il server. @param {{ larghezza: number; altezza: number }} m */
+export function fotoAccettabile(m) {
+  return Math.min(m.larghezza, m.altezza) >= LATO_MIN && Math.max(m.larghezza, m.altezza) <= LATO_MAX;
+}
+
+/**
+ * Il tentativo successivo quando il JPEG supera 1 MB: prima la qualità scende di 0,1 fino a 0,62, poi il lato perde un
+ * quinto e la qualità riparte da 0,72. Sotto i 600 pixel null: la foto non si può alleggerire oltre.
+ * @param {{ lato: number; qualita: number }} t
+ * @returns {{ lato: number; qualita: number } | null}
+ */
+export function prossimaCompressione(t) {
+  if (t.qualita > 0.65) return { lato: t.lato, qualita: Math.round((t.qualita - 0.1) * 100) / 100 };
+  const lato = Math.round(t.lato * 0.8);
+  return lato < LATO_ULTIMO ? null : { lato, qualita: 0.72 };
+}
+
+/** Byte in base64 standard (con `=`), a pezzi: un file da 1 MB non passa intero per String.fromCharCode. @param {Uint8Array} byte */
+export function base64DaByte(byte) {
+  let bin = "";
+  const PEZZO = 0x8000;
+  for (let i = 0; i < byte.length; i += PEZZO) {
+    bin += String.fromCharCode.apply(null, /** @type {any} */ (byte.subarray(i, i + PEZZO)));
+  }
+  return btoa(bin);
+}
+
+/** @param {number} v */
+const centesimi = (v) => Math.round(Math.min(100, Math.max(0, v)) * 100) / 100;
+
+/**
+ * Punto toccato sulla foto, in percentuale della foto con due decimali, limitato a 0..100.
+ * @param {{ x: number; y: number }} tocco coordinate dello schermo (clientX, clientY)
+ * @param {{ left: number; top: number; width: number; height: number }} riquadro getBoundingClientRect della foto
+ * @returns {{ x: number; y: number }}
+ */
+export function posizioneCartellino(tocco, riquadro) {
+  if (!(riquadro.width > 0) || !(riquadro.height > 0)) return { x: 50, y: 50 };
+  return {
+    x: centesimi(((tocco.x - riquadro.left) / riquadro.width) * 100),
+    y: centesimi(((tocco.y - riquadro.top) / riquadro.height) * 100),
+  };
+}
+
+/**
+ * Classi che tengono dentro la foto un cartellino vicino al bordo: la stessa regola dell'app del cliente
+ * (web/negozio.js, provata punto per punto): centrato sul punto, ancorato al bordo per x < 12, x > 88, y < 8, y > 92.
+ * @param {{ x: number; y: number }} c
+ */
+export function bordiCartellino(c) {
+  return `${c.x < 12 ? " a-sx" : c.x > 88 ? " a-dx" : ""}${c.y < 8 ? " in-alto" : c.y > 92 ? " in-basso" : ""}`;
+}
+
+/**
+ * Quando scade una storia, ora di Roma: «scade alle 18:40», «scade domani alle 9:15»; già passata: «scaduta».
+ * @param {string} scade ISO @param {Date} adesso
+ */
+export function testoScadenza(scade, adesso) {
+  const t = new Date(scade);
+  if (t.getTime() <= adesso.getTime()) return "scaduta";
+  const s = partiRoma(t);
+  const ora = `${Number(s.ora.slice(0, 2))}:${s.ora.slice(3)}`;
+  const oggi = partiRoma(adesso).data;
+  if (s.data === oggi) return `scade alle ${ora}`;
+  if (s.data === spostaGiorni(oggi, 1)) return `scade domani alle ${ora}`;
+  return `scade ${GIORNI_SETT[s.sett]} ${s.g} alle ${ora}`;
+}
+
+/** La scadenza di una storia: quella del server se la manda, altrimenti 24 ore dopo la creazione. @param {{ creata: string; scade?: string }} s */
+export function scadenzaStoria(s) {
+  return typeof s.scade === "string" && s.scade ? s.scade : new Date(Date.parse(s.creata) + DURATA_STORIA_MS).toISOString();
+}
+
+/** «Pubblica» acceso solo con la foto pronta, la spunta data e nessun invio in corso. @param {{ foto: boolean; spunta: boolean; inCorso: boolean }} a */
+export function puoPubblicare(a) {
+  return !!a.foto && a.spunta === true && !a.inCorso;
+}
+
+/**
+ * Una chiamata alla volta: finché la prima non è tornata, gli altri tocchi ricevono la stessa risposta senza partire.
+ * @template T @param {() => Promise<T>} fn
+ * @returns {() => Promise<T>}
+ */
+export function unaAllaVolta(fn) {
+  /** @type {Promise<T> | null} */
+  let inCorso = null;
+  return () => {
+    if (inCorso) return inCorso;
+    inCorso = fn().finally(() => {
+      inCorso = null;
+    });
+    return inCorso;
+  };
+}
+
+/**
+ * I cartellini come li vuole il server: prodotto e punto (mai `inVendita`), ogni prodotto una volta, al massimo 40.
+ * Con l'elenco dei prodotti del negozio (`noti`) si lasciano quelli di un prodotto che non c'è più («Prodotto tolto»):
+ * il server rifiuterebbe tutto l'insieme con un 400. Senza elenco (non ancora caricato) non si toglie nulla.
+ * @param {{ prodottoId: string; x: number; y: number; inVendita?: boolean }[]} cartellini
+ * @param {Set<string> | null} [noti]
+ */
+export function cartelliniDaSalvare(cartellini, noti = null) {
+  /** @type {Set<string>} */
+  const visti = new Set();
+  const fuori = [];
+  for (const c of cartellini) {
+    if (visti.has(c.prodottoId) || (noti && noti.size > 0 && !noti.has(c.prodottoId))) continue;
+    visti.add(c.prodottoId);
+    fuori.push({ prodottoId: c.prodottoId, x: c.x, y: c.y });
+  }
+  return fuori.slice(0, MAX_CARTELLINI);
+}
+
+/** @param {string} s */
+const piano = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+/** In vendita per il cliente: attivo e col prezzo. @param {{ attivo?: boolean; prezzoCent?: number | null }} p */
+const inVenditaProdotto = (p) => p.attivo !== false && typeof p.prezzoCent === "number" && p.prezzoCent > 0;
+
+/**
+ * Prodotti fra cui scegliere il cartellino da posare: non quelli già sulla foto (il server rifiuta i doppioni), filtrati
+ * per nome senza accenti, prima quelli in vendita, poi gli altri; ognuno in ordine di nome.
+ * @template {{ id: string; nome: string; attivo?: boolean; prezzoCent?: number | null }} P
+ * @param {P[]} prodotti @param {{ prodottoId: string }[]} posati @param {string} q
+ * @returns {P[]}
+ */
+export function prodottiDaPosare(prodotti, posati, q) {
+  const gia = new Set(posati.map((c) => c.prodottoId));
+  const cerca = piano(q);
+  const v = prodotti.filter((p) => !gia.has(p.id) && (cerca === "" || piano(p.nome).includes(cerca)));
+  const perNome = (/** @type {P} */ a, /** @type {P} */ b) => a.nome.localeCompare(b.nome, "it");
+  return [...v.filter((p) => inVenditaProdotto(p)).sort(perNome), ...v.filter((p) => !inVenditaProdotto(p)).sort(perNome)];
+}
+
+/**
+ * Il prezzo di oggi di un prodotto, come lo vede il cliente: l'offerta (o antispreco) se è in corso ed è più bassa.
+ * @param {{ prezzoCent: number; offerta?: { prezzoCent: number; dal: string; al: string } | null }} p @param {Date} adesso
+ */
+function prezzoDiOggi(p, adesso) {
+  const o = p.offerta;
+  const t = adesso.getTime();
+  if (o && Date.parse(o.dal) <= t && t < Date.parse(o.al) && o.prezzoCent < p.prezzoCent) return o.prezzoCent;
+  return p.prezzoCent;
+}
+
+/**
+ * Cosa dice un cartellino nell'anteprima del banco. In vendita: il prezzo senza «€», come nell'app; finito: «Finito»;
+ * non in vendita (secondo il server, o ricavato dal prodotto per un cartellino appena posato): «Non in vendita», spento.
+ * @param {{ prodottoId: string; x: number; y: number; inVendita?: boolean }} c
+ * @param {any} p il prodotto dall'elenco completo del banco (anche quelli tolti dalla vendita), o undefined
+ * @param {Date} adesso
+ * @returns {{ nome: string; testo: string; stato: "vendita" | "finito" | "fuori" }}
+ */
+export function vistaCartellino(c, p, adesso) {
+  if (!p) return { nome: "Prodotto tolto", testo: "Non in vendita", stato: "fuori" };
+  const inVendita = typeof c.inVendita === "boolean" ? c.inVendita && inVenditaProdotto(p) : inVenditaProdotto(p);
+  if (!inVendita) return { nome: p.nome, testo: "Non in vendita", stato: "fuori" };
+  if (p.disponibile === false) return { nome: p.nome, testo: "Finito", stato: "finito" };
+  return { nome: p.nome, testo: formatoPrezzo(prezzoDiOggi(p, adesso)).replace(" €", ""), stato: "vendita" };
+}
+
+/** Le richieste ancora da segnare lette, al massimo 200 per chiamata. @param {{ id: number; letta: boolean }[]} richieste */
+export function idsDaSegnare(richieste) {
+  return richieste.filter((r) => !r.letta).map((r) => r.id).slice(0, MAX_RICHIESTE_LETTE);
+}
+
+/**
+ * «Da dove viene» scritto dal titolare: fino a 60 caratteri; vuoto → null (non mostrato ai clienti); più lungo → undefined.
+ * @param {string} testo
+ * @returns {string | null | undefined}
+ */
+export function provenienzaDaTesto(testo) {
+  const t = String(testo ?? "").trim();
+  if (t === "") return null;
+  return t.length <= MAX_PROVENIENZA ? t : undefined;
+}
+
+/**
+ * Banco in foto, storie, richieste e provenienza sono del titolare: il supervisore li cura solo dentro Galatina (fuori, il
+ * server risponde 403 all'intera richiesta, per questo nemmeno si mostrano).
+ * @param {string} ruolo @param {string | null} negozioId
+ */
+export const puoScrivereContenuti = (ruolo, negozioId) => !altroNegozio(ruolo, negozioId);

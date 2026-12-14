@@ -9,6 +9,9 @@
 // attivarle è in prepara.js. Senza `#k=` (banco aperto dall'icona della schermata Home) si può incollare il link intero.
 // Offerte (05/12/2026): in «Prodotti» le etichette dell'offerta (o antispreco) e di «Arrivato oggi»; toccando il prezzo, sotto
 // la modifica, il riquadro «Offerta» e l'interruttore «Arrivato oggi». Il prezzo d'offerta non cambia il listino.
+// Sezione Negozio (14/12/2026): scheda «Negozio» (titolare; supervisore solo dentro Galatina) con le foto del banco e i loro
+// cartellini, le storie di 24 ore e le richieste dei clienti; in «Prodotti» il campo «Da dove viene». Le foto si
+// rimpiccioliscono col canvas, che toglie i dati del telefono (posizione compresa), e partono solo dopo la spunta.
 import {
   altroPrezzoTesto,
   BASE_PRODUZIONE,
@@ -51,6 +54,29 @@ import {
   risolviCodice,
   ruoloDaRisposta,
   UNITA_PREZZO,
+  base64DaByte,
+  bordiCartellino,
+  fotoAccettabile,
+  idsDaSegnare,
+  LATO_BANCO,
+  LATO_STORIA,
+  MAX_BYTE_FOTO,
+  MAX_CARTELLINI,
+  MAX_STORIE,
+  MAX_TESTO_STORIA,
+  POSIZIONI_BANCO,
+  posizioneCartellino,
+  prodottiDaPosare,
+  prossimaCompressione,
+  provenienzaDaTesto,
+  puoPubblicare,
+  puoScrivereContenuti,
+  QUALITA_FOTO,
+  ridimensiona,
+  scadenzaStoria,
+  testoScadenza,
+  unaAllaVolta,
+  vistaCartellino,
 } from "./api.js";
 import {
   apriPreparazione,
@@ -394,6 +420,9 @@ function statoIniziale() {
     avviso: { anteprima: null, errore: null, conferma: false, idInvio: null, firma: null, esito: null },
     // proposte di prezzo ricevute: quelle in attesa dal server più quelle appena decise, che mostrano l'esito
     proposte: [],
+    // tutti i prodotti del negozio come li manda il server (anche quelli tolti dalla vendita): i nomi dei cartellini
+    prodottiTutti: null,
+    neg: statoNegozio(),
   };
 }
 const T = statoIniziale();
@@ -468,15 +497,17 @@ function ordinaProdotti(v) {
 }
 async function caricaProdotti() {
   const r = await api.prodotti();
-  if (r.ok) T.prodotti = ordinaProdotti(r.dati.prodotti);
-  else toast(r.errore);
+  if (r.ok) {
+    T.prodottiTutti = r.dati.prodotti;
+    T.prodotti = ordinaProdotti(r.dati.prodotti);
+  } else toast(r.errore);
 }
 
 // ------------------------------------------------------------------ disegno
 function disegna() {
   if (T.prep || fermato) return;
   main.className = "";
-  const viste = { oggi, ordini, prodotti, clienti };
+  const viste = { oggi, ordini, prodotti, clienti, negozio };
   main.replaceChildren(...viste[T.tab]());
   basso.replaceChildren(barra());
   disegnaBarraNegozi();
@@ -487,6 +518,7 @@ const ICONE = {
   ordini: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l-1 13H7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
   prodotti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 19c0-8 6-14 15-14 0 9-6 15-14 15"/><path d="M5 19l8-8"/></svg>',
   clienti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+  negozio: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3z"/><path d="M10 20v-5h4v5"/></svg>',
 };
 
 function barra() {
@@ -495,7 +527,8 @@ function barra() {
     h("button", { class: T.tab === id ? "on" : "", "aria-current": T.tab === id ? "page" : null, onclick: () => cambiaTab(id) },
       h("i", {}, icona(ICONE[id])), nome, badge ? h("em", {}, String(badge)) : null);
   return h("nav", { class: "tab", "aria-label": "Sezioni" },
-    voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"));
+    voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"),
+    puoScrivereContenuti(ruolo, negozioId) ? voce("negozio", "Negozio", T.neg.dati?.richiesteNuove) : null);
 }
 
 async function cambiaTab(id) {
@@ -506,6 +539,9 @@ async function cambiaTab(id) {
   T.aperto = null;
   T.evidenzia = null;
   T.proposte = T.proposte.filter((p) => !p.esito); // l'esito si vede finché non si cambia pagina
+  T.neg.posa = null;
+  T.neg.scelto = null;
+  T.neg.conferma = null;
   disegna();
   window.scrollTo(0, 0);
   if (id === "oggi") {
@@ -515,6 +551,10 @@ async function cambiaTab(id) {
   }
   if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico()]);
   if (id === "prodotti" && !T.prodotti) await caricaProdotti();
+  if (id === "negozio") {
+    await Promise.all([caricaNegozio(), T.prodottiTutti ? null : caricaProdotti()]);
+    if (T.neg.parte === "richieste") await caricaRichieste();
+  }
   if (T.tab === id && !occupato(main)) disegna();
 }
 
@@ -1121,6 +1161,7 @@ function rigaProdotto(p) {
             id: p.id,
             testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
             peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
+            prov: p.provenienza ?? "",
             ...statoOfferta(p),
           };
           ridisegnaProdotti(p.id);
@@ -1138,10 +1179,11 @@ function rigaProdotto(p) {
     ),
     // offerta o antispreco, «Arrivato oggi» e i prezzi dell'altro negozio diversi da questo (proposta in attesa o
     // rifiutata): riga intera sotto il nome
-    p.offerta || p.arrivatoOggi || p.altriPrezzi?.length
+    p.offerta || p.arrivatoOggi || p.altriPrezzi?.length || p.provenienza
       ? h("div", { class: "altri" },
         p.offerta ? h("span", { class: "in-offerta" }, testoOfferta(p)) : null,
         p.arrivatoOggi ? h("span", { class: "arrivato" }, "Arrivato oggi") : null,
+        p.provenienza ? h("span", { class: "da-dove" }, `Da ${p.provenienza}`) : null,
         ...(p.altriPrezzi ?? []).map((a) => h("span", { class: "diverso" }, altroPrezzoTesto(a))))
       : null,
     inModifica ? modificaPrezzo(p) : null,
@@ -1206,6 +1248,46 @@ function modificaPrezzo(p) {
     p.prezzoCent === null ? null : levaArrivato(p),
     // solo i prodotti al kg si possono ordinare a pezzi (pagandoli al kg)
     p.unita === "kg" ? modificaPesoMedio(p) : null,
+    modificaProvenienza(p),
+  );
+}
+
+/**
+ * «Da dove viene» (fino a 60 caratteri): lo scrive solo il titolare, mai ricavato dalle bolle; vuoto = non mostrato ai
+ * clienti. Il supervisore fuori da Galatina non lo vede né lo manda (il server rifiuterebbe l'intera richiesta).
+ */
+function modificaProvenienza(p) {
+  if (!puoScrivereContenuti(ruolo, negozioId)) return null;
+  const id = `prov-${p.id}`;
+  const conta = h("span", { class: "conta-car", "aria-live": "polite" });
+  const salva = h("button", { class: "pill lime", onclick: () => conferma() }, "Salvi");
+  const aggiorna = () => {
+    const v = provenienzaDaTesto(T.mod.prov);
+    conta.textContent = `${T.mod.prov.trim().length}/60`;
+    salva.disabled = v === undefined || v === (p.provenienza ?? null) || T.inCorso.has(p.id);
+  };
+  const conferma = () => {
+    const v = provenienzaDaTesto(T.mod?.prov ?? "");
+    if (v === undefined || v === (p.provenienza ?? null)) return;
+    salvaProdotto(p, { provenienza: v }, v ? `${p.nome}: da ${v}.` : `${p.nome}: «Da dove viene» tolto.`);
+  };
+  const campo = h("input", {
+    id,
+    type: "text",
+    maxlength: "60",
+    autocomplete: "off",
+    enterkeyhint: "done",
+    placeholder: "Per esempio: Salento, campi di Galatina",
+    value: T.mod.prov ?? "",
+    oninput: (e) => { T.mod.prov = e.target.value; aggiorna(); },
+    onkeydown: (e) => { if (e.key === "Enter") conferma(); },
+  });
+  aggiorna();
+  return h("div", { class: "provenienza" },
+    h("label", { for: id, class: "aiuto" }, "Da dove viene ", conta),
+    h("div", { class: "fila" }, campo),
+    h("p", { class: "aiuto" }, "Vuoto = non mostrato ai clienti. Solo ciò che sa di persona, mai ricavato dalle bolle."),
+    h("div", { class: "bt" }, salva),
   );
 }
 
@@ -1392,9 +1474,9 @@ async function salvaProdotto(p, campi, fatto) {
   if (r.ok) {
     const nuovo = r.dati.prodotto;
     // la risposta porta il solo prodotto: offerta, arrivo e prezzi dell'altro negozio restano quelli letti con l'elenco
-    T.prodotti = ordinaProdotti(T.prodotti.map((x) =>
-      x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi, offerta: x.offerta, arrivatoOggi: x.arrivatoOggi } : x
-    ));
+    const unisci = (x) => x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi, offerta: x.offerta, arrivatoOggi: x.arrivatoOggi } : x;
+    T.prodotti = ordinaProdotti(T.prodotti.map((x) => unisci(x)));
+    if (T.prodottiTutti) T.prodottiTutti = T.prodottiTutti.map((x) => unisci(x));
     if (campi.prezzoCent !== undefined || campi.pesoMedioG !== undefined) T.mod = null;
     const inVendita = p.prezzoCent === null && nuovo.attivo ? ", visibile ai clienti" : "";
     const inviate = proposteInviateTesto(nuovo.nome, nuovo.prezzoCent, r.dati.proposteInviate);
@@ -1565,6 +1647,598 @@ async function chiediCodice(c) {
   disegna();
 }
 
+// ------------------------------------------------------------------ Negozio: banco in foto, storie, richieste
+function statoNegozio() {
+  return {
+    dati: null, // risposta di GET /t/negozio
+    errore: null,
+    parte: "banco", // "banco" | "storie" | "richieste"
+    bozze: {}, // id della foto → cartellini spostati, posati o tolti e non ancora salvati
+    scelto: null, // { fotoId, prodottoId } cartellino toccato: sotto la foto compare «Togli»
+    posa: null, // { fotoId, x, y } punto toccato: si sceglie il prodotto
+    q: "",
+    carica: null, // { posizione, url, b64, larghezza, altezza } foto pronta da pubblicare
+    spunta: false, // «In questa foto non ci sono persone riconoscibili»
+    lavora: null, // posizione (o "storia") della foto che il telefono sta rimpicciolendo
+    storia: null, // { categoria, testo, foto, spunta } nuova storia in preparazione
+    conferma: null, // id della foto o della storia di cui si chiede «Togli»
+    richieste: null,
+    erroreRichieste: null,
+    nuove: new Set(), // richieste non lette all'apertura: restano in evidenza finché si resta qui
+  };
+}
+
+/** Banco in foto, storie e conteggio delle richieste nuove; le bozze di foto che non ci sono più si lasciano. */
+async function caricaNegozio() {
+  if (!puoScrivereContenuti(ruolo, negozioId)) return;
+  const N = T.neg;
+  const r = await api.negozio();
+  if (!r.ok) {
+    N.errore = r.errore;
+    return;
+  }
+  N.dati = r.dati;
+  N.errore = null;
+  const ids = new Set((r.dati.banco ?? []).map((f) => f.id));
+  for (const id of Object.keys(N.bozze)) if (!ids.has(id)) delete N.bozze[id];
+}
+
+/** Le richieste dei clienti; aprendo la parte le non lette si segnano lette sul server, qui restano in evidenza. */
+async function caricaRichieste() {
+  const N = T.neg;
+  const r = await api.richieste();
+  if (!r.ok) {
+    N.erroreRichieste = r.errore;
+    if (T.tab === "negozio") disegna();
+    return;
+  }
+  N.richieste = r.dati.richieste;
+  N.erroreRichieste = null;
+  const ids = idsDaSegnare(N.richieste);
+  for (const id of ids) N.nuove.add(id);
+  if (ids.length) {
+    const l = await api.richiesteLette(ids);
+    if (l.ok && N.dati) N.dati.richiesteNuove = Math.max(0, (N.dati.richiesteNuove ?? 0) - ids.length);
+  }
+  if (T.tab === "negozio" && !occupato(main)) disegna();
+}
+
+const prodottoDi = (id) => (T.prodottiTutti ?? []).find((p) => p.id === id);
+
+/**
+ * Foto scelta dal telefono → JPEG rimpicciolito col canvas (lato lungo `lato`, qualità 0,82), sotto 1 MB e senza i dati
+ * del telefono: il canvas non li copia. Se pesa troppo cala la qualità, poi il lato.
+ */
+async function preparaFoto(file, lato) {
+  if (!file) throw new Error("Nessuna foto scelta.");
+  const sorgente = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((ok, no) => {
+      const i = new Image();
+      i.onload = () => ok(i);
+      i.onerror = () => no(new Error("Questa foto non si apre. Ne scelga un'altra."));
+      i.src = sorgente;
+    });
+    let t = { lato, qualita: QUALITA_FOTO };
+    while (t) {
+      const m = ridimensiona(img.naturalWidth, img.naturalHeight, t.lato);
+      if (!fotoAccettabile(m)) throw new Error("Foto troppo piccola o troppo stretta: servono almeno 200 pixel per lato.");
+      const tela = document.createElement("canvas");
+      tela.width = m.larghezza;
+      tela.height = m.altezza;
+      tela.getContext("2d").drawImage(img, 0, 0, m.larghezza, m.altezza);
+      const blob = await new Promise((ok) => tela.toBlob((b) => ok(b), "image/jpeg", t.qualita));
+      if (!blob) throw new Error("Il telefono non è riuscito a preparare la foto. Riprovi.");
+      if (blob.size <= MAX_BYTE_FOTO) {
+        const byte = new Uint8Array(await blob.arrayBuffer());
+        if (byte[0] !== 0xff || byte[1] !== 0xd8 || byte[2] !== 0xff) throw new Error("Il telefono non è riuscito a preparare la foto. Riprovi.");
+        return { url: URL.createObjectURL(blob), b64: base64DaByte(byte), larghezza: m.larghezza, altezza: m.altezza };
+      }
+      t = prossimaCompressione(t);
+    }
+    throw new Error("La foto resta troppo pesante anche rimpicciolita. Ne scelga un'altra.");
+  } finally {
+    URL.revokeObjectURL(sorgente);
+  }
+}
+
+/** Campo file nascosto dentro un tasto: apre fotocamera o galleria (niente `capture`, così il telefono chiede quale). */
+function tastoFoto(testo, classe, scelta) {
+  return h("label", { class: `pill ${classe} tasto-foto` },
+    icona(SVG_FOTO),
+    testo,
+    h("input", { type: "file", accept: "image/*", class: "nascosto", onchange: (e) => { const f = e.target.files?.[0]; e.target.value = ""; scelta(f); } }),
+  );
+}
+const SVG_FOTO = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>';
+
+async function sceltaFotoBanco(posizione, file) {
+  const N = T.neg;
+  if (!file) return;
+  N.lavora = posizione;
+  disegna();
+  try {
+    const f = await preparaFoto(file, LATO_BANCO);
+    if (N.carica) URL.revokeObjectURL(N.carica.url);
+    N.carica = { posizione, ...f };
+    N.spunta = false;
+  } catch (e) {
+    toast(e.message);
+  }
+  N.lavora = null;
+  disegna();
+}
+
+/** Sostituendo una foto i cartellini restano (passano alla nuova): il titolare controlla che siano al posto giusto. */
+const TESTO_SOSTITUISCE = "I cartellini restano: controlli che siano al posto giusto.";
+
+const pubblicaFoto = unaAllaVolta(async () => {
+  const N = T.neg;
+  const c = N.carica;
+  if (!c || !puoPubblicare({ foto: true, spunta: N.spunta, inCorso: T.inCorso.has("neg-foto") })) return;
+  const sostituisce = (N.dati?.banco ?? []).some((f) => f.posizione === c.posizione);
+  T.inCorso.add("neg-foto");
+  disegna();
+  const r = await api.pubblicaFotoBanco({ posizione: c.posizione, jpeg: c.b64, larghezza: c.larghezza, altezza: c.altezza });
+  T.inCorso.delete("neg-foto");
+  if (r.ok) {
+    URL.revokeObjectURL(c.url);
+    N.carica = null;
+    N.spunta = false;
+    toast(sostituisce ? `Foto sostituita. ${TESTO_SOSTITUISCE}` : "Foto pubblicata: ora posi i cartellini toccando la foto.", "ok");
+  } else {
+    // anche dopo un errore di rete si rilegge: la foto può essere arrivata lo stesso
+    toast(r.errore);
+  }
+  await caricaNegozio();
+  disegna();
+});
+
+async function togliFoto(f) {
+  const k = `foto-${f.id}`;
+  if (T.inCorso.has(k)) return;
+  T.inCorso.add(k);
+  disegna();
+  const r = await api.togliFotoBanco(f.id);
+  T.inCorso.delete(k);
+  T.neg.conferma = null;
+  if (r.ok) toast(`Foto ${f.posizione} tolta dal banco.`, "ok");
+  else toast(r.errore);
+  await caricaNegozio();
+  disegna();
+}
+
+async function salvaCartelliniFoto(f) {
+  const N = T.neg;
+  const k = `cart-${f.id}`;
+  const bozza = N.bozze[f.id];
+  if (!bozza || T.inCorso.has(k)) return;
+  T.inCorso.add(k);
+  disegna();
+  // i cartellini «Prodotto tolto» non si mandano: il server rifiuterebbe l'insieme intero
+  const noti = Array.isArray(T.prodottiTutti) ? new Set(T.prodottiTutti.map((p) => p.id)) : null;
+  const r = await api.salvaCartellini(f.id, bozza, noti);
+  T.inCorso.delete(k);
+  if (r.ok) {
+    delete N.bozze[f.id];
+    N.scelto = null;
+    toast("Cartellini salvati: i clienti li vedono già.", "ok");
+    await caricaNegozio();
+  } else {
+    toast(r.errore);
+    if (r.stato === 404) await caricaNegozio();
+  }
+  disegna();
+}
+
+/** I cartellini come si vedono adesso: la bozza, se c'è, altrimenti quelli salvati. */
+const cartelliniDi = (f) => T.neg.bozze[f.id] ?? f.cartellini ?? [];
+
+function cambiaBozza(f, cartellini) {
+  T.neg.bozze[f.id] = cartellini;
+}
+
+/** Trascinare sposta il cartellino (dopo 6 pixel di movimento); un tocco fermo lo sceglie e sotto compare «Togli». */
+function trascina(e, f, c, el) {
+  e.preventDefault();
+  e.stopPropagation();
+  const N = T.neg;
+  const quadro = el.parentElement;
+  const x0 = e.clientX;
+  const y0 = e.clientY;
+  const base = el.className.replace(/ (a-sx|a-dx|in-alto|in-basso)/g, "");
+  let punto = null;
+  el.setPointerCapture?.(e.pointerId);
+  const muovi = (ev) => {
+    if (!punto && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+    punto = posizioneCartellino({ x: ev.clientX, y: ev.clientY }, quadro.getBoundingClientRect());
+    el.style.left = `${punto.x}%`;
+    el.style.top = `${punto.y}%`;
+    el.className = `${base} trascina${bordiCartellino(punto)}`;
+  };
+  const fine = () => {
+    el.removeEventListener("pointermove", muovi);
+    el.removeEventListener("pointerup", fine);
+    el.removeEventListener("pointercancel", fine);
+    if (punto) {
+      const p = punto;
+      cambiaBozza(f, cartelliniDi(f).map((x) => x.prodottoId === c.prodottoId ? { ...x, x: p.x, y: p.y } : x));
+      N.scelto = null;
+    } else {
+      const gia = N.scelto?.fotoId === f.id && N.scelto.prodottoId === c.prodottoId;
+      N.scelto = gia ? null : { fotoId: f.id, prodottoId: c.prodottoId };
+    }
+    N.posa = null;
+    disegna();
+  };
+  el.addEventListener("pointermove", muovi);
+  el.addEventListener("pointerup", fine);
+  el.addEventListener("pointercancel", fine);
+}
+
+function cartellinoBanco(f, c) {
+  const N = T.neg;
+  const v = vistaCartellino(c, prodottoDi(c.prodottoId), adesso());
+  const scelto = N.scelto?.fotoId === f.id && N.scelto.prodottoId === c.prodottoId;
+  const el = h("button", {
+    type: "button",
+    class: `cartellino ${v.stato}${scelto ? " scelto" : ""}${bordiCartellino(c)}`,
+    style: `left:${c.x}%;top:${c.y}%`,
+    "aria-label": `${v.nome}: ${v.testo}. Trascini per spostarlo, tocchi per toglierlo.`,
+  }, h("b", {}, v.testo), h("small", {}, v.nome));
+  el.addEventListener("pointerdown", (e) => trascina(e, f, c, el));
+  return el;
+}
+
+/** Una foto del banco con i suoi cartellini: tocco in un punto vuoto → si sceglie il prodotto da posare lì. */
+function schedaFotoBanco(f) {
+  const N = T.neg;
+  const cart = cartelliniDi(f);
+  const sporca = !!N.bozze[f.id];
+  const salvando = T.inCorso.has(`cart-${f.id}`);
+  const img = h("img", { src: f.url, alt: `Foto ${f.posizione} del banco`, width: f.larghezza, height: f.altezza, draggable: "false" });
+  const quadro = h("div", {
+    class: "bfoto",
+    style: `aspect-ratio:${f.larghezza} / ${f.altezza}`,
+    onclick: (e) => {
+      if (e.target !== quadro && e.target !== img) return;
+      if (N.scelto) {
+        N.scelto = null;
+        return disegna();
+      }
+      if (cart.length >= MAX_CARTELLINI) return toast(`Al massimo ${MAX_CARTELLINI} cartellini per foto.`);
+      N.posa = { fotoId: f.id, ...posizioneCartellino({ x: e.clientX, y: e.clientY }, quadro.getBoundingClientRect()) };
+      N.q = "";
+      disegna();
+    },
+  }, img,
+  N.posa?.fotoId === f.id ? h("i", { class: "punto-posa", style: `left:${N.posa.x}%;top:${N.posa.y}%`, "aria-hidden": "true" }) : null,
+  ...cart.map((c) => cartellinoBanco(f, c)));
+  const scelto = N.scelto?.fotoId === f.id ? cart.find((c) => c.prodottoId === N.scelto.prodottoId) : null;
+  const fuori = cart.filter((c) => vistaCartellino(c, prodottoDi(c.prodottoId), adesso()).stato === "fuori").length;
+  const tolti = Array.isArray(T.prodottiTutti) && T.prodottiTutti.length > 0 ? cart.filter((c) => !prodottoDi(c.prodottoId)).length : 0;
+  const conferma = N.conferma === f.id;
+  return h("article", { class: "bcard" },
+    h("div", { class: "bcard-su" },
+      h("strong", {}, `Foto ${f.posizione}`),
+      h("span", {}, `${plurale(cart.length, "cartellino", "cartellini")}${fuori ? ` · ${fuori} non in vendita` : ""}${sporca ? " · da salvare" : ""}`),
+    ),
+    quadro,
+    tolti
+      ? h("p", { class: "aiuto" }, `${plurale(tolti, "cartellino", "cartellini")} di un prodotto tolto: ${tolti === 1 ? "lo tocchi e lo tolga" : "li tocchi e li tolga"}. Al salvataggio spariscono comunque.`)
+      : null,
+    scelto
+      ? h("div", { class: "cart-scelto", role: "status" },
+        h("span", {}, vistaCartellino(scelto, prodottoDi(scelto.prodottoId), adesso()).nome),
+        h("button", {
+          class: "pill arancio",
+          onclick: () => { cambiaBozza(f, cart.filter((c) => c.prodottoId !== scelto.prodottoId)); N.scelto = null; disegna(); },
+        }, "Togli"),
+        h("button", { class: "pill chiara", onclick: () => { N.scelto = null; disegna(); } }, "Chiudi"))
+      : null,
+    h("div", { class: "bt" },
+      h("button", { class: "pill lime", disabled: !sporca || salvando, onclick: () => salvaCartelliniFoto(f) }, salvando ? "Salvo..." : "Salva cartellini"),
+      sporca ? h("button", { class: "pill chiara", disabled: salvando, onclick: () => { delete N.bozze[f.id]; N.scelto = null; disegna(); } }, "Annulli") : null,
+    ),
+    conferma
+      ? h("div", { class: "conferma", role: "alertdialog", "aria-label": "Togliere la foto" },
+        h("p", {}, `Togliere la foto ${f.posizione} dal banco? Spariscono anche i suoi cartellini.`),
+        h("div", { class: "bt" },
+          h("button", { class: "pill scura", disabled: T.inCorso.has(`foto-${f.id}`), onclick: () => togliFoto(f) }, "Sì, togli"),
+          h("button", { class: "pill chiara", onclick: () => { N.conferma = null; disegna(); } }, "Annulla")))
+      : h("div", { class: "bt piccoli" },
+        tastoFoto("Sostituisci", "chiara", (file) => sceltaFotoBanco(f.posizione, file)),
+        h("button", { class: "pill chiara", onclick: () => { N.conferma = f.id; disegna(); } }, "Togli foto")),
+  );
+}
+
+/** Foto appena scelta: anteprima, spunta obbligatoria e «Pubblica». */
+function schedaCarica() {
+  const N = T.neg;
+  const c = N.carica;
+  const inCorso = T.inCorso.has("neg-foto");
+  const sostituisce = (N.dati?.banco ?? []).some((f) => f.posizione === c.posizione);
+  return h("article", { class: "bcard nuova" },
+    h("div", { class: "bcard-su" },
+      h("strong", {}, `Foto ${c.posizione}`),
+      h("span", {}, sostituisce ? "anteprima · prende il posto di quella di adesso" : "anteprima · non ancora pubblicata"),
+    ),
+    sostituisce ? h("p", { class: "aiuto" }, TESTO_SOSTITUISCE) : null,
+    h("div", { class: "bfoto", style: `aspect-ratio:${c.larghezza} / ${c.altezza}` }, h("img", { src: c.url, alt: "Anteprima della foto" })),
+    spunta(N.spunta, (v) => { N.spunta = v; disegna(); }),
+    h("div", { class: "bt" },
+      h("button", { class: "pill lime grande", disabled: !puoPubblicare({ foto: true, spunta: N.spunta, inCorso }), onclick: () => pubblicaFoto() }, inCorso ? "Pubblico..." : "Pubblica"),
+      h("button", { class: "pill chiara", disabled: inCorso, onclick: () => { URL.revokeObjectURL(c.url); N.carica = null; N.spunta = false; disegna(); } }, "Annulli"),
+    ),
+    h("p", { class: "consiglio" }, "Scatti di fronte, dalla posizione della telecamera"),
+  );
+}
+
+function spunta(acceso, cambia) {
+  return h("label", { class: `spunta${acceso ? " on" : ""}` },
+    h("input", { type: "checkbox", checked: acceso, onchange: (e) => cambia(e.target.checked) }),
+    h("i", { "aria-hidden": "true" }),
+    h("span", {}, "In questa foto non ci sono persone riconoscibili"),
+  );
+}
+
+function slotVuoto(posizione) {
+  const lavora = T.neg.lavora === posizione;
+  return h("article", { class: "bcard vuota" },
+    h("div", { class: "vuota-dentro" },
+      h("strong", {}, `Foto ${posizione} del banco`),
+      h("p", {}, "Una foto del banco com'è oggi: i clienti la scorrono e toccano i cartellini."),
+      lavora ? h("p", { class: "lavora" }, "Preparo la foto...") : tastoFoto("Carica foto", "lime grande", (file) => sceltaFotoBanco(posizione, file)),
+      h("p", { class: "consiglio" }, "Scatti di fronte, dalla posizione della telecamera"),
+    ),
+  );
+}
+
+function parteBanco() {
+  const N = T.neg;
+  const banco = [...(N.dati.banco ?? [])].sort((a, b) => a.posizione - b.posizione);
+  const libera = [1, 2, 3, 4].slice(0, POSIZIONI_BANCO).find((p) => !banco.some((f) => f.posizione === p));
+  const fuori = [];
+  for (const f of banco) fuori.push(N.carica?.posizione === f.posizione ? schedaCarica() : schedaFotoBanco(f));
+  if (N.carica && !banco.some((f) => f.posizione === N.carica.posizione)) fuori.push(schedaCarica());
+  else if (libera && N.carica?.posizione !== libera) fuori.push(slotVuoto(libera));
+  return [
+    h("p", { class: "aiuto" }, `Fino a ${POSIZIONI_BANCO} foto. Tocchi un punto vuoto della foto per posare un cartellino, lo trascini per spostarlo, lo tocchi per toglierlo. Il prezzo lo prende sempre dai Prodotti.`),
+    ...fuori,
+  ];
+}
+
+/** Scelta del prodotto da posare nel punto toccato: ricerca, prima quelli in vendita. */
+function foglioPosa() {
+  const N = T.neg;
+  const f = (N.dati?.banco ?? []).find((x) => x.id === N.posa.fotoId);
+  if (!f) return null;
+  const elenco = h("div", { class: "posa-elenco" });
+  const riempi = () => {
+    if (!T.prodottiTutti) return elenco.replaceChildren(h("p", { class: "vuoto-msg" }, "Un momento..."));
+    const v = prodottiDaPosare(T.prodottiTutti, cartelliniDi(f), N.q).slice(0, 80);
+    if (!v.length) return elenco.replaceChildren(h("p", { class: "vuoto-msg" }, "Nessun prodotto con questo nome."));
+    elenco.replaceChildren(...v.map((p) => {
+      const vc = vistaCartellino({ prodottoId: p.id, x: 0, y: 0 }, p, adesso());
+      return h("button", {
+        class: `posa-voce ${vc.stato}`,
+        onclick: () => {
+          cambiaBozza(f, [...cartelliniDi(f), { prodottoId: p.id, x: N.posa.x, y: N.posa.y }]);
+          N.posa = null;
+          disegna();
+        },
+      }, h("span", {}, p.nome), h("b", {}, vc.stato === "vendita" ? `${vc.testo} €` : vc.testo));
+    }));
+  };
+  const campo = h("input", {
+    type: "search",
+    placeholder: "Cerchi un prodotto",
+    "aria-label": "Cerchi il prodotto da posare",
+    value: N.q,
+    autocomplete: "off",
+    oninput: (e) => { N.q = e.target.value; riempi(); },
+  });
+  riempi();
+  return h("div", { class: "posa-velo", onclick: (e) => { if (e.target === e.currentTarget) { N.posa = null; disegna(); } } },
+    h("section", { class: "posa", role: "dialog", "aria-label": "Prodotto da posare" },
+      h("div", { class: "posa-su" },
+        h("strong", {}, "Quale prodotto mette qui?"),
+        h("button", { class: "pill chiara", onclick: () => { N.posa = null; disegna(); } }, "Annulli")),
+      h("label", { class: "cercaf" }, icona(SVG.cerca), campo),
+      elenco,
+    ),
+  );
+}
+
+// ---- storie
+async function sceltaFotoStoria(file) {
+  const S = T.neg.storia;
+  if (!file || !S) return;
+  T.neg.lavora = "storia";
+  disegna();
+  try {
+    const f = await preparaFoto(file, LATO_STORIA);
+    if (S.foto) URL.revokeObjectURL(S.foto.url);
+    S.foto = f;
+    S.spunta = false;
+  } catch (e) {
+    toast(e.message);
+  }
+  T.neg.lavora = null;
+  disegna();
+}
+
+const pubblicaStoria = unaAllaVolta(async () => {
+  const N = T.neg;
+  const S = N.storia;
+  const testo = (S?.testo ?? "").trim();
+  if (!S || !testo || !puoPubblicare({ foto: !!S.foto, spunta: S.spunta, inCorso: T.inCorso.has("neg-storia") })) return;
+  T.inCorso.add("neg-storia");
+  disegna();
+  const r = await api.nuovaStoria({ categoria: S.categoria, testo, jpeg: S.foto.b64, larghezza: S.foto.larghezza, altezza: S.foto.altezza });
+  T.inCorso.delete("neg-storia");
+  if (r.ok) {
+    URL.revokeObjectURL(S.foto.url);
+    N.storia = null;
+    toast("Storia pubblicata: resta 24 ore.", "ok");
+  } else {
+    toast(r.errore);
+  }
+  // anche dopo un errore di rete: se la storia è arrivata si vede nell'elenco prima di riprovare
+  await caricaNegozio();
+  disegna();
+});
+
+async function togliStoria(s) {
+  const k = `storia-${s.id}`;
+  if (T.inCorso.has(k)) return;
+  T.inCorso.add(k);
+  disegna();
+  const r = await api.togliStoria(s.id);
+  T.inCorso.delete(k);
+  T.neg.conferma = null;
+  if (r.ok) toast("Storia tolta.", "ok");
+  else toast(r.errore);
+  await caricaNegozio();
+  disegna();
+}
+
+function nomeCategoria(c) {
+  return c === "laboratorio" ? "Laboratorio" : T.neg.dati?.negozio?.titolareNome || "Raffaele";
+}
+
+function formStoria() {
+  const N = T.neg;
+  const S = N.storia;
+  const inCorso = T.inCorso.has("neg-storia");
+  const conta = h("span", { class: "conta-car" }, `${S.testo.length}/${MAX_TESTO_STORIA}`);
+  const pubblica = h("button", { class: "pill lime grande", onclick: () => pubblicaStoria() }, inCorso ? "Pubblico..." : "Pubblica");
+  const aggiorna = () => {
+    conta.textContent = `${S.testo.length}/${MAX_TESTO_STORIA}`;
+    pubblica.disabled = !S.testo.trim() || !puoPubblicare({ foto: !!S.foto, spunta: S.spunta, inCorso });
+  };
+  aggiorna();
+  const cat = (id) => h("button", {
+    class: S.categoria === id ? "on" : "",
+    "aria-pressed": S.categoria === id ? "true" : "false",
+    onclick: () => { S.categoria = id; disegna(); },
+  }, nomeCategoria(id));
+  return h("article", { class: "bcard nuova storia-form" },
+    h("div", { class: "bcard-su" }, h("strong", {}, "Nuova storia"), h("span", {}, "resta 24 ore")),
+    h("div", { class: "storia-su" },
+      S.foto
+        ? h("div", { class: "storia-anteprima", style: `aspect-ratio:${S.foto.larghezza} / ${S.foto.altezza}` },
+          h("img", { src: S.foto.url, alt: "Anteprima della storia" }),
+          S.testo.trim() ? h("p", {}, S.testo.trim()) : null)
+        : h("div", { class: "storia-anteprima vuota" }, N.lavora === "storia" ? "Preparo la foto..." : "La foto in verticale rende di più"),
+      h("div", { class: "storia-campi" },
+        tastoFoto(S.foto ? "Cambia foto" : "Scelga la foto", S.foto ? "chiara" : "lime", (file) => sceltaFotoStoria(file)),
+        h("small", { class: "etich" }, "Di chi è"),
+        h("div", { class: "seg chiaro", role: "group", "aria-label": "Categoria della storia" }, cat("raffaele"), cat("laboratorio")),
+      ),
+    ),
+    h("label", { class: "etich", for: "testo-storia" }, "Testo ", conta),
+    h("textarea", {
+      id: "testo-storia",
+      rows: "2",
+      maxlength: String(MAX_TESTO_STORIA),
+      placeholder: "Per esempio: arrivate stamattina le clementine del Metapontino",
+      value: S.testo,
+      oninput: (e) => { S.testo = e.target.value; aggiorna(); },
+    }),
+    spunta(S.spunta, (v) => { S.spunta = v; disegna(); }),
+    h("div", { class: "bt" },
+      pubblica,
+      h("button", { class: "pill chiara", disabled: inCorso, onclick: () => { if (S.foto) URL.revokeObjectURL(S.foto.url); N.storia = null; disegna(); } }, "Annulli"),
+    ),
+  );
+}
+
+function parteStorie() {
+  const N = T.neg;
+  const adesso_ = adesso();
+  const storie = [...(N.dati.storie ?? [])].sort((a, b) => Date.parse(b.creata) - Date.parse(a.creata));
+  const piene = storie.length >= MAX_STORIE;
+  return [
+    N.storia
+      ? formStoria()
+      : h("div", { class: "bt" },
+        h("button", {
+          class: "pill lime grande",
+          disabled: piene,
+          onclick: () => { N.storia = { categoria: "raffaele", testo: "", foto: null, spunta: false }; disegna(); },
+        }, "Nuova storia"),
+        h("span", { class: "aiuto" }, piene ? "Ci sono già 10 storie: ne tolga una." : `${storie.length} di ${MAX_STORIE} · ognuna resta 24 ore`)),
+    storie.length
+      ? storie.map((s) => {
+        const conferma = N.conferma === s.id;
+        return h("article", { class: "storia-riga" },
+          h("img", { src: s.url, alt: "", loading: "lazy" }),
+          h("div", { class: "storia-testo" },
+            h("small", { class: s.categoria === "laboratorio" ? "cat lab" : "cat" }, nomeCategoria(s.categoria)),
+            h("p", {}, s.testo),
+            h("span", { class: "scade" }, testoScadenza(scadenzaStoria(s), adesso_)),
+            conferma
+              ? h("div", { class: "bt" },
+                h("button", { class: "pill scura", disabled: T.inCorso.has(`storia-${s.id}`), onclick: () => togliStoria(s) }, "Sì, togli"),
+                h("button", { class: "pill chiara", onclick: () => { N.conferma = null; disegna(); } }, "Annulla"))
+              : h("div", { class: "bt" }, h("button", { class: "pill chiara", onclick: () => { N.conferma = s.id; disegna(); } }, "Togli")),
+          ),
+        );
+      })
+      : h("p", { class: "vuoto-msg" }, "Nessuna storia in questo momento."),
+  ];
+}
+
+// ---- richieste dei clienti
+function parteRichieste() {
+  const N = T.neg;
+  if (N.erroreRichieste) return [h("p", { class: "errore-box" }, N.erroreRichieste)];
+  if (!N.richieste) return [h("p", { class: "vuoto-msg" }, "Un momento...")];
+  if (!N.richieste.length) return [h("p", { class: "vuoto-msg" }, "Ancora nessuna richiesta. I clienti la scrivono in «Cosa vorrebbe trovare?».")];
+  return [
+    h("p", { class: "aiuto" }, "Quello che i clienti vorrebbero trovare al banco. Le nuove sono in evidenza."),
+    ...N.richieste.map((r) =>
+      h("article", { class: N.nuove.has(r.id) ? "richiesta nuova" : "richiesta" },
+        h("div", { class: "r-su" },
+          h("span", { class: "in", "aria-hidden": "true" }, iniziali(r.nome)),
+          h("span", { class: "chi" }, h("strong", {}, r.nome), h("span", {}, giornoTesto(r.giorno))),
+          N.nuove.has(r.id) ? h("em", {}, "Nuova") : null),
+        h("p", {}, r.testo))
+    ),
+  ];
+}
+
+function negozio() {
+  const N = T.neg;
+  const seg = (id, nome, n) =>
+    h("button", {
+      class: N.parte === id ? "on" : "",
+      "aria-pressed": N.parte === id ? "true" : "false",
+      onclick: () => {
+        N.parte = id;
+        N.posa = null;
+        N.scelto = null;
+        N.conferma = null;
+        disegna();
+        if (id === "richieste") caricaRichieste();
+      },
+    }, n === null ? nome : `${nome} · ${n}`);
+  let corpo;
+  if (!N.dati) corpo = [N.errore ? h("p", { class: "errore-box" }, N.errore) : h("p", { class: "vuoto-msg" }, "Un momento...")];
+  else corpo = { banco: parteBanco, storie: parteStorie, richieste: parteRichieste }[N.parte]();
+  const nuove = N.dati?.richiesteNuove ?? 0;
+  return [
+    testa("Negozio", () => cambiaTab("oggi")),
+    h("div", { class: "seg", role: "group", "aria-label": "Parti della sezione Negozio" },
+      seg("banco", "Banco", `${N.dati?.banco?.length ?? 0}/${POSIZIONI_BANCO}`),
+      seg("storie", "Storie", N.dati?.storie?.length ?? 0),
+      seg("richieste", "Richieste", nuove > 0 ? nuove : null)),
+    h("section", { class: "foglio" }, h("div", { class: "dentro negozio-banco" }, ...corpo)),
+    N.posa ? foglioPosa() : null,
+  ];
+}
+
 // ------------------------------------------------------------------ avvio
 let giro = null;
 
@@ -1588,7 +2262,7 @@ async function avviaTitolare() {
   }
   disegna();
   if (T.evidenzia) scorriAllEvidenziato();
-  Promise.all([caricaOrdini(), caricaProposte(), caricaAvviso()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
+  Promise.all([caricaOrdini(), caricaProposte(), caricaAvviso(), caricaNegozio()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
   // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
     if (T.prep || T.conferma || T.verifica || T.mod || T.avviso.conferma || occupato(main) || document.hidden || decidendo()) return;
