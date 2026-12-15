@@ -477,3 +477,7 @@ body.semplice .ord.evidenziato{box-shadow:0 0 0 2.5px var(--lime)}
 body.semplice .bcard,body.semplice .storia-riga,body.semplice .richiesta,body.semplice .posa{box-shadow:none}
 body.semplice .bfoto .cartellino,body.semplice .punto-posa{animation:none}
 @media (prefers-reduced-motion:reduce){.bfoto .cartellino,.punto-posa,.posa-velo{animation:none}}
+.lotto-ante{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:10px 0}
+.lotto-ante figure{margin:0;display:flex;flex-direction:column;gap:4px;align-items:center}
+.lotto-ante img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;display:block}
+.lotto-ante figcaption{font:700 12px Figtree;color:#2c4a32}

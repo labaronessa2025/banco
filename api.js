@@ -850,6 +850,12 @@ export function prossimaAnta(foto, p) {
   for (let n = 1; n <= ANTE_PER_FOTO; n++) if (!foto.some((f) => f.posizione === p * 10 + n)) return p * 10 + n;
   return null;
 }
+/** Tutte le ante ancora libere della foto intera `p`, in ordine (per caricarne più d'una insieme). */
+export function anteLibere(foto, p) {
+  const libere = [];
+  for (let n = 1; n <= ANTE_PER_FOTO; n++) if (!foto.some((f) => f.posizione === p * 10 + n)) libere.push(p * 10 + n);
+  return libere;
+}
 const LATO_MIN = 200; // lati ammessi dal server: da 200 a 4000 pixel
 const LATO_MAX = 4000;
 const LATO_ULTIMO = 600; // sotto, una foto del banco non si legge più: meglio dirlo che mandarla

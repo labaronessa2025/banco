@@ -68,6 +68,7 @@ import {
   appiattisciBanco,
   eAnta,
   nomeFoto,
+  anteLibere,
   prossimaAnta,
   posizioneCartellino,
   prodottiDaPosare,
@@ -1663,6 +1664,7 @@ function statoNegozio() {
     posa: null, // { fotoId, x, y } punto toccato: si sceglie il prodotto
     q: "",
     carica: null, // { posizione, url, b64, larghezza, altezza } foto pronta da pubblicare
+    lotto: null, // { foto, elenco: [{ posizione, url, b64, larghezza, altezza }] } più ante pronte insieme
     spunta: false, // «In questa foto non ci sono persone riconoscibili»
     lavora: null, // posizione (o "storia") della foto che il telefono sta rimpicciolendo
     storia: null, // { categoria, testo, foto, spunta } nuova storia in preparazione
@@ -1766,6 +1768,7 @@ async function sceltaFotoBanco(posizione, file) {
   try {
     const f = await preparaFoto(file, LATO_BANCO);
     if (N.carica) URL.revokeObjectURL(N.carica.url);
+    annullaLotto();
     N.carica = { posizione, ...f };
     N.spunta = false;
   } catch (e) {
@@ -1773,6 +1776,110 @@ async function sceltaFotoBanco(posizione, file) {
   }
   N.lavora = null;
   disegna();
+}
+
+/** Campo file a scelta multipla: dalla galleria si prendono più foto insieme, nell'ordine in cui le si tocca. */
+function tastoFotoMulti(testo, classe, scelta) {
+  return h("label", { class: `pill ${classe} tasto-foto` },
+    icona(SVG_FOTO),
+    testo,
+    h("input", { type: "file", accept: "image/*", multiple: true, class: "nascosto", onchange: (e) => { const f = [...(e.target.files ?? [])]; e.target.value = ""; scelta(f); } }),
+  );
+}
+
+function annullaLotto() {
+  const N = T.neg;
+  for (const c of N.lotto?.elenco ?? []) URL.revokeObjectURL(c.url);
+  N.lotto = null;
+}
+
+/** Più ante scelte insieme: vanno nelle ante libere della foto intera, da sinistra a destra nell'ordine scelto. */
+async function sceltaAnte(foto, files) {
+  const N = T.neg;
+  if (!files?.length) return;
+  const libere = anteLibere(N.dati?.banco ?? [], foto);
+  if (!libere.length) return toast("Questa foto ha già 8 ante.");
+  if (files.length > libere.length) toast(`Posso aggiungere ancora ${libere.length} ante: prendo le prime ${libere.length}.`);
+  N.lavora = libere[0];
+  disegna();
+  const pronte = [];
+  try {
+    for (const [i, file] of files.slice(0, libere.length).entries()) pronte.push({ posizione: libere[i], ...(await preparaFoto(file, LATO_BANCO)) });
+  } catch (e) {
+    for (const c of pronte) URL.revokeObjectURL(c.url);
+    toast(e.message);
+    N.lavora = null;
+    return disegna();
+  }
+  annullaLotto();
+  if (N.carica) { URL.revokeObjectURL(N.carica.url); N.carica = null; }
+  N.lotto = { foto, elenco: pronte };
+  N.spunta = false;
+  N.lavora = null;
+  disegna();
+}
+
+/** Pubblica le ante del lotto una dopo l'altra; al primo errore si ferma e tiene da parte quelle non partite. */
+const pubblicaLotto = unaAllaVolta(async () => {
+  const N = T.neg;
+  const l = N.lotto;
+  if (!l || !puoPubblicare({ foto: true, spunta: N.spunta, inCorso: T.inCorso.has("neg-foto") })) return;
+  T.inCorso.add("neg-foto");
+  N.lottoFatte = 0;
+  disegna();
+  let errore = null;
+  while (l.elenco.length) {
+    const c = l.elenco[0];
+    const r = await api.pubblicaFotoBanco({ posizione: c.posizione, jpeg: c.b64, larghezza: c.larghezza, altezza: c.altezza });
+    if (!r.ok) { errore = r.errore; break; }
+    URL.revokeObjectURL(c.url);
+    l.elenco.shift();
+    N.lottoFatte++;
+    disegna();
+  }
+  T.inCorso.delete("neg-foto");
+  const fatte = N.lottoFatte;
+  N.lottoFatte = 0;
+  if (errore) toast(`${fatte ? `Pubblicate ${fatte} ante. ` : ""}${errore}`);
+  else {
+    N.lotto = null;
+    N.spunta = false;
+    toast(`${fatte === 1 ? "Anta pubblicata" : `${fatte} ante pubblicate`}.`, "ok");
+  }
+  await caricaNegozio();
+  // le ante rimaste vanno nei posti ancora liberi (se nel frattempo è cambiato qualcosa)
+  if (N.lotto) {
+    const libere = anteLibere(N.dati?.banco ?? [], N.lotto.foto);
+    N.lotto.elenco = N.lotto.elenco.slice(0, libere.length).map((c, i) => ({ ...c, posizione: libere[i] }));
+    if (!N.lotto.elenco.length) annullaLotto();
+  }
+  disegna();
+});
+
+function schedaLotto() {
+  const N = T.neg;
+  const l = N.lotto;
+  const inCorso = T.inCorso.has("neg-foto");
+  const quante = l.elenco.length;
+  return h("article", { class: "bcard nuova" },
+    h("div", { class: "bcard-su" },
+      h("strong", {}, quante === 1 ? nomeFoto(l.elenco[0].posizione) : `Foto ${l.foto} · ${quante} ante`),
+      h("span", {}, "anteprima · non ancora pubblicate"),
+    ),
+    h("p", { class: "aiuto" }, "Controlli l'ordine: la prima è l'anta più a sinistra. Se è sbagliato, Annulli e le riscelga da sinistra a destra."),
+    h("div", { class: "lotto-ante" },
+      ...l.elenco.map((c) => h("figure", {},
+        h("img", { src: c.url, alt: nomeFoto(c.posizione) }),
+        h("figcaption", {}, `anta ${c.posizione % 10}`),
+      )),
+    ),
+    spunta(N.spunta, (v) => { N.spunta = v; disegna(); }),
+    h("div", { class: "bt" },
+      h("button", { class: "pill lime grande", disabled: !puoPubblicare({ foto: true, spunta: N.spunta, inCorso }), onclick: () => pubblicaLotto() },
+        inCorso ? `Pubblico... ${N.lottoFatte ?? 0}/${N.lottoFatte + quante}` : quante === 1 ? "Pubblica" : `Pubblica ${quante} ante`),
+      h("button", { class: "pill chiara", disabled: inCorso, onclick: () => { annullaLotto(); N.spunta = false; disegna(); } }, "Annulli"),
+    ),
+  );
 }
 
 /** Sostituendo una foto i cartellini restano (passano alla nuova): il titolare controlla che siano al posto giusto. */
@@ -2009,7 +2116,8 @@ function slotAnta(posizione) {
     h("div", { class: "vuota-dentro" },
       h("strong", {}, `${nomeFoto(posizione)}`),
       h("p", {}, "La foto ravvicinata di un'anta: i clienti la aprono toccando la foto intera e ci vedono i pallini."),
-      lavora ? h("p", { class: "lavora" }, "Preparo la foto...") : tastoFoto("Aggiungi anta", "chiara grande", (file) => sceltaFotoBanco(posizione, file)),
+      lavora ? h("p", { class: "lavora" }, "Preparo le foto...") : tastoFotoMulti("Aggiungi ante", "chiara grande", (files) => sceltaAnte(Math.floor(posizione / 10), files)),
+      lavora ? null : h("p", { class: "consiglio" }, "Può sceglierle tutte insieme dalla galleria, toccandole da sinistra a destra"),
     ),
   );
 }
@@ -2026,7 +2134,8 @@ function parteBanco() {
     // le sue ante, poi lo spazio per la prossima (fino a 8)
     for (const a of tutte) if (eAnta(a.posizione) && Math.floor(a.posizione / 10) === f.posizione) fuori.push(scheda(a));
     const prossima = prossimaAnta(tutte, f.posizione);
-    if (prossima && N.carica?.posizione === prossima) fuori.push(schedaCarica());
+    if (N.lotto?.foto === f.posizione) fuori.push(schedaLotto());
+    else if (prossima && N.carica?.posizione === prossima) fuori.push(schedaCarica());
     else if (prossima) fuori.push(slotAnta(prossima));
   }
   if (N.carica && !eAnta(N.carica.posizione) && !intere.some((f) => f.posizione === N.carica.posizione)) fuori.push(schedaCarica());
