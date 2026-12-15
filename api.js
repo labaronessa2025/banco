@@ -862,8 +862,40 @@ export function base64DaByte(byte) {
   return btoa(bin);
 }
 
+/**
+ * Toglie dall'intestazione del JPEG i segmenti APP1 Exif. Il canvas di Safari (ImageIO) ne scrive sempre uno piccolo
+ * (spazio colore e dimensioni, niente posizione) e il server rifiuta ogni EXIF: senza questa pulizia ogni foto fatta
+ * dall'iPhone tornava «Foto non valida.» (15/12/2026). Il resto del file resta identico; si ferma ai dati (SOS).
+ * @param {Uint8Array} b
+ * @returns {Uint8Array}
+ */
+export function senzaExif(b) {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return b;
+  /** @type {[number, number][]} */
+  const via = [];
+  let i = 2;
+  while (i + 3 < b.length && b[i] === 0xff) {
+    const m = b[i + 1];
+    if (m === 0xda || m === 0xd9) break;
+    if (m === 0xff) { i += 1; continue; }
+    if (m === 0x01 || (m >= 0xd0 && m <= 0xd7)) { i += 2; continue; }
+    const fine = i + 2 + ((b[i + 2] << 8) | b[i + 3]);
+    if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) via.push([i, fine]);
+    i = fine;
+  }
+  if (via.length === 0) return b;
+  const pezzi = [];
+  let da = 0;
+  for (const [a, z] of via) { pezzi.push(b.subarray(da, a)); da = z; }
+  pezzi.push(b.subarray(da));
+  const out = new Uint8Array(pezzi.reduce((s, p) => s + p.length, 0));
+  let k = 0;
+  for (const p of pezzi) { out.set(p, k); k += p.length; }
+  return out;
+}
+
 /** @param {number} v */
-const centesimi = (v) => Math.round(Math.min(100, Math.max(0, v)) * 100) / 100;
+const centesimi =(v) => Math.round(Math.min(100, Math.max(0, v)) * 100) / 100;
 
 /**
  * Punto toccato sulla foto, in percentuale della foto con due decimali, limitato a 0..100.

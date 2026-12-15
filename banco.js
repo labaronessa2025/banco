@@ -68,6 +68,7 @@ import {
   posizioneCartellino,
   prodottiDaPosare,
   prossimaCompressione,
+  senzaExif,
   provenienzaDaTesto,
   puoPubblicare,
   puoScrivereContenuti,
@@ -1730,7 +1731,7 @@ async function preparaFoto(file, lato) {
       const blob = await new Promise((ok) => tela.toBlob((b) => ok(b), "image/jpeg", t.qualita));
       if (!blob) throw new Error("Il telefono non è riuscito a preparare la foto. Riprovi.");
       if (blob.size <= MAX_BYTE_FOTO) {
-        const byte = new Uint8Array(await blob.arrayBuffer());
+        const byte = senzaExif(new Uint8Array(await blob.arrayBuffer()));
         if (byte[0] !== 0xff || byte[1] !== 0xd8 || byte[2] !== 0xff) throw new Error("Il telefono non è riuscito a preparare la foto. Riprovi.");
         return { url: URL.createObjectURL(blob), b64: base64DaByte(byte), larghezza: m.larghezza, altezza: m.altezza };
       }
