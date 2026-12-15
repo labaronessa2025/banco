@@ -65,6 +65,10 @@ import {
   MAX_STORIE,
   MAX_TESTO_STORIA,
   POSIZIONI_BANCO,
+  appiattisciBanco,
+  eAnta,
+  nomeFoto,
+  prossimaAnta,
   posizioneCartellino,
   prodottiDaPosare,
   prossimaCompressione,
@@ -509,7 +513,7 @@ function disegna() {
   if (T.prep || fermato) return;
   main.className = "";
   const viste = { oggi, ordini, prodotti, clienti, negozio };
-  main.replaceChildren(...viste[T.tab]());
+  main.replaceChildren(...viste[T.tab]().filter(Boolean)); // un null diventerebbe la scritta «null»
   basso.replaceChildren(barra());
   disegnaBarraNegozi();
 }
@@ -1678,9 +1682,10 @@ async function caricaNegozio() {
     N.errore = r.errore;
     return;
   }
-  N.dati = r.dati;
+  // le ante arrivano dentro la loro foto intera: qui diventano foto come le altre
+  N.dati = { ...r.dati, banco: appiattisciBanco(r.dati.banco) };
   N.errore = null;
-  const ids = new Set((r.dati.banco ?? []).map((f) => f.id));
+  const ids = new Set(N.dati.banco.map((f) => f.id));
   for (const id of Object.keys(N.bozze)) if (!ids.has(id)) delete N.bozze[id];
 }
 
@@ -1803,7 +1808,7 @@ async function togliFoto(f) {
   const r = await api.togliFotoBanco(f.id);
   T.inCorso.delete(k);
   T.neg.conferma = null;
-  if (r.ok) toast(`Foto ${f.posizione} tolta dal banco.`, "ok");
+  if (r.ok) toast(`${nomeFoto(f.posizione)} tolta dal banco.`, "ok");
   else toast(r.errore);
   await caricaNegozio();
   disegna();
@@ -1897,7 +1902,7 @@ function schedaFotoBanco(f) {
   const cart = cartelliniDi(f);
   const sporca = !!N.bozze[f.id];
   const salvando = T.inCorso.has(`cart-${f.id}`);
-  const img = h("img", { src: f.url, alt: `Foto ${f.posizione} del banco`, width: f.larghezza, height: f.altezza, draggable: "false" });
+  const img = h("img", { src: f.url, alt: `${nomeFoto(f.posizione)} del banco`, width: f.larghezza, height: f.altezza, draggable: "false" });
   const quadro = h("div", {
     class: "bfoto",
     style: `aspect-ratio:${f.larghezza} / ${f.altezza}`,
@@ -1921,7 +1926,7 @@ function schedaFotoBanco(f) {
   const conferma = N.conferma === f.id;
   return h("article", { class: "bcard" },
     h("div", { class: "bcard-su" },
-      h("strong", {}, `Foto ${f.posizione}`),
+      h("strong", {}, nomeFoto(f.posizione)),
       h("span", {}, `${plurale(cart.length, "cartellino", "cartellini")}${fuori ? ` · ${fuori} non in vendita` : ""}${sporca ? " · da salvare" : ""}`),
     ),
     quadro,
@@ -1943,7 +1948,9 @@ function schedaFotoBanco(f) {
     ),
     conferma
       ? h("div", { class: "conferma", role: "alertdialog", "aria-label": "Togliere la foto" },
-        h("p", {}, `Togliere la foto ${f.posizione} dal banco? Spariscono anche i suoi cartellini.`),
+        h("p", {}, eAnta(f.posizione)
+          ? `Togliere ${nomeFoto(f.posizione).toLowerCase()} dal banco? Spariscono anche i suoi cartellini.`
+          : `Togliere la foto ${f.posizione} dal banco? Spariscono anche i suoi cartellini e le sue ante.`),
         h("div", { class: "bt" },
           h("button", { class: "pill scura", disabled: T.inCorso.has(`foto-${f.id}`), onclick: () => togliFoto(f) }, "Sì, togli"),
           h("button", { class: "pill chiara", onclick: () => { N.conferma = null; disegna(); } }, "Annulla")))
@@ -1961,7 +1968,7 @@ function schedaCarica() {
   const sostituisce = (N.dati?.banco ?? []).some((f) => f.posizione === c.posizione);
   return h("article", { class: "bcard nuova" },
     h("div", { class: "bcard-su" },
-      h("strong", {}, `Foto ${c.posizione}`),
+      h("strong", {}, nomeFoto(c.posizione)),
       h("span", {}, sostituisce ? "anteprima · prende il posto di quella di adesso" : "anteprima · non ancora pubblicata"),
     ),
     sostituisce ? h("p", { class: "aiuto" }, TESTO_SOSTITUISCE) : null,
@@ -1971,7 +1978,7 @@ function schedaCarica() {
       h("button", { class: "pill lime grande", disabled: !puoPubblicare({ foto: true, spunta: N.spunta, inCorso }), onclick: () => pubblicaFoto() }, inCorso ? "Pubblico..." : "Pubblica"),
       h("button", { class: "pill chiara", disabled: inCorso, onclick: () => { URL.revokeObjectURL(c.url); N.carica = null; N.spunta = false; disegna(); } }, "Annulli"),
     ),
-    h("p", { class: "consiglio" }, "Scatti di fronte, dalla posizione della telecamera"),
+    h("p", { class: "consiglio" }, eAnta(c.posizione) ? "Scatti l'anta di fronte, da vicino e dritta" : "Scatti di fronte, dalla posizione della telecamera"),
   );
 }
 
@@ -1995,16 +2002,37 @@ function slotVuoto(posizione) {
   );
 }
 
+/** Spazio per l'anta successiva della foto intera: i clienti la vedono a tutto schermo toccando la foto intera. */
+function slotAnta(posizione) {
+  const lavora = T.neg.lavora === posizione;
+  return h("article", { class: "bcard vuota anta" },
+    h("div", { class: "vuota-dentro" },
+      h("strong", {}, `${nomeFoto(posizione)}`),
+      h("p", {}, "La foto ravvicinata di un'anta: i clienti la aprono toccando la foto intera e ci vedono i pallini."),
+      lavora ? h("p", { class: "lavora" }, "Preparo la foto...") : tastoFoto("Aggiungi anta", "chiara grande", (file) => sceltaFotoBanco(posizione, file)),
+    ),
+  );
+}
+
 function parteBanco() {
   const N = T.neg;
-  const banco = [...(N.dati.banco ?? [])].sort((a, b) => a.posizione - b.posizione);
-  const libera = [1, 2, 3, 4].slice(0, POSIZIONI_BANCO).find((p) => !banco.some((f) => f.posizione === p));
+  const tutte = [...(N.dati.banco ?? [])].sort((a, b) => a.posizione - b.posizione);
+  const intere = tutte.filter((f) => !eAnta(f.posizione));
+  const libera = [1, 2, 3, 4].slice(0, POSIZIONI_BANCO).find((p) => !intere.some((f) => f.posizione === p));
+  const scheda = (f) => (N.carica?.posizione === f.posizione ? schedaCarica() : schedaFotoBanco(f));
   const fuori = [];
-  for (const f of banco) fuori.push(N.carica?.posizione === f.posizione ? schedaCarica() : schedaFotoBanco(f));
-  if (N.carica && !banco.some((f) => f.posizione === N.carica.posizione)) fuori.push(schedaCarica());
+  for (const f of intere) {
+    fuori.push(scheda(f));
+    // le sue ante, poi lo spazio per la prossima (fino a 8)
+    for (const a of tutte) if (eAnta(a.posizione) && Math.floor(a.posizione / 10) === f.posizione) fuori.push(scheda(a));
+    const prossima = prossimaAnta(tutte, f.posizione);
+    if (prossima && N.carica?.posizione === prossima) fuori.push(schedaCarica());
+    else if (prossima) fuori.push(slotAnta(prossima));
+  }
+  if (N.carica && !eAnta(N.carica.posizione) && !intere.some((f) => f.posizione === N.carica.posizione)) fuori.push(schedaCarica());
   else if (libera && N.carica?.posizione !== libera) fuori.push(slotVuoto(libera));
   return [
-    h("p", { class: "aiuto" }, `Fino a ${POSIZIONI_BANCO} foto. Tocchi un punto vuoto della foto per posare un cartellino, lo trascini per spostarlo, lo tocchi per toglierlo. Il prezzo lo prende sempre dai Prodotti.`),
+    h("p", { class: "aiuto" }, `Fino a ${POSIZIONI_BANCO} foto intere, ognuna con le sue ante (fino a 8). Tocchi un punto vuoto della foto per posare un cartellino, lo trascini per spostarlo, lo tocchi per toglierlo. Il prezzo lo prende sempre dai Prodotti.`),
     ...fuori,
   ];
 }
@@ -2232,7 +2260,7 @@ function negozio() {
   return [
     testa("Negozio", () => cambiaTab("oggi")),
     h("div", { class: "seg", role: "group", "aria-label": "Parti della sezione Negozio" },
-      seg("banco", "Banco", `${N.dati?.banco?.length ?? 0}/${POSIZIONI_BANCO}`),
+      seg("banco", "Banco", `${(N.dati?.banco ?? []).filter((f) => !eAnta(f.posizione)).length}/${POSIZIONI_BANCO}`),
       seg("storie", "Storie", N.dati?.storie?.length ?? 0),
       seg("richieste", "Richieste", nuove > 0 ? nuove : null)),
     h("section", { class: "foglio" }, h("div", { class: "dentro negozio-banco" }, ...corpo)),

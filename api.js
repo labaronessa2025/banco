@@ -815,6 +815,41 @@ export const MAX_CARTELLINI = 40; // come rotte_banco.ts
 export const MAX_TESTO_STORIA = 140; // come rotte_banco.ts
 export const MAX_STORIE = 10; // come rotte_banco.ts
 export const POSIZIONI_BANCO = 4; // come rotte_banco.ts
+export const ANTE_PER_FOTO = 8; // come comuni.ts: l'anta n della foto p sta nella posizione 10*p + n
+
+/**
+ * Il server manda le ante dentro la loro foto intera (`ante`); qui diventano foto come le altre, con la loro posizione,
+ * così cartellini, sostituzione e cancellazione funzionano uguali. Ordine: ogni foto intera seguita dalle sue ante.
+ * @param {any[] | undefined} banco
+ */
+export function appiattisciBanco(banco) {
+  const fuori = [];
+  for (const f of [...(Array.isArray(banco) ? banco : [])].sort((a, b) => a.posizione - b.posizione)) {
+    const { ante, ...intera } = f;
+    fuori.push(intera);
+    for (const a of [...(Array.isArray(ante) ? ante : [])].sort((x, y) => x.posizione - y.posizione)) {
+      const { numero: _n, ...anta } = a;
+      fuori.push(anta);
+    }
+  }
+  return fuori;
+}
+
+/** Vero se la posizione è di un'anta (11-18, 21-28, ... 41-48). @param {number} p */
+export const eAnta = (p) => Number.isInteger(p) && p >= 11 && p <= 48 && p % 10 >= 1 && p % 10 <= ANTE_PER_FOTO;
+
+/** Nome della foto per il titolare: «Foto 1» o «Foto 1 · anta 2». @param {number} p */
+export const nomeFoto = (p) => (eAnta(p) ? `Foto ${Math.floor(p / 10)} · anta ${p % 10}` : `Foto ${p}`);
+
+/**
+ * Posizione della prossima anta libera della foto intera `p`, o null se le 8 sono piene.
+ * @param {{ posizione: number }[]} foto elenco appiattito
+ * @param {number} p
+ */
+export function prossimaAnta(foto, p) {
+  for (let n = 1; n <= ANTE_PER_FOTO; n++) if (!foto.some((f) => f.posizione === p * 10 + n)) return p * 10 + n;
+  return null;
+}
 const LATO_MIN = 200; // lati ammessi dal server: da 200 a 4000 pixel
 const LATO_MAX = 4000;
 const LATO_ULTIMO = 600; // sotto, una foto del banco non si legge più: meglio dirlo che mandarla
