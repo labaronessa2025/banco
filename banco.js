@@ -12,6 +12,9 @@
 // Sezione Negozio (14/12/2026): scheda «Negozio» (titolare; supervisore solo dentro Galatina) con le foto del banco e i loro
 // cartellini, le storie di 24 ore e le richieste dei clienti; in «Prodotti» il campo «Da dove viene». Le foto si
 // rimpiccioliscono col canvas, che toglie i dati del telefono (posizione compresa), e partono solo dopo la spunta.
+// Tessera (16/12/2026): scheda «Tessera» (titolare; supervisore solo dentro Galatina) con gli scontrini da controllare
+// (foto, dati letti, motivo, «Approva» con i dati correggibili, «Rifiuta» con il motivo), «Usa un buono» e la tessera di
+// un cliente (timbri in più o in meno con il motivo, buoni da annullare, compleanno). In «Oggi» il numero arancione.
 import {
   altroPrezzoTesto,
   BASE_PRODUZIONE,
@@ -23,6 +26,7 @@ import {
   crea,
   creaDepositoCodice,
   dettaglioOrdine,
+  righeTessera,
   esitoPropostaTesto,
   etichettaOfferta,
   formatoPrezzo,
@@ -83,6 +87,24 @@ import {
   testoScadenza,
   unaAllaVolta,
   vistaCartellino,
+  buonoBancoTesto,
+  compleannoTesto,
+  corpoApprova,
+  lettoScontrinoTesto,
+  linkFotoSicuro,
+  mancanoDatiScontrino,
+  motivoBancoTesto,
+  nomeCorto,
+  normalizzaCodiceBuono,
+  puoRifiutare,
+  puoUsareTessera,
+  tesseraDelNegozio,
+  quandoScontrinoTesto,
+  chiaveCorrezione,
+  firmaCorrezione,
+  quantiCorrezione,
+  timbriStimati,
+  unaPerChiave,
 } from "./api.js";
 import {
   apriPreparazione,
@@ -198,6 +220,8 @@ const ctx = { api, main, basso, esci: () => esciDaQuestoTelefono(), fermato: () 
 let chi = null;
 let ruolo = "nessuno";
 let negozioId = null;
+/** La scheda Tessera c'è: Tessera accesa nel negozio (Task 19) e negozio di chi guarda (il supervisore solo a Galatina). */
+const tesseraQui = () => puoUsareTessera(ruolo, negozioId, tesseraDelNegozio(chi, negozioId));
 const nomeDi = (id) => nomeBreve((chi?.negozi ?? []).find((n) => n.id === id)?.nome ?? chi?.negozio?.nome ?? "");
 
 // ------------------------------------------------------------------ pagine di sbarramento
@@ -429,6 +453,7 @@ function statoIniziale() {
     // tutti i prodotti del negozio come li manda il server (anche quelli tolti dalla vendita): i nomi dei cartellini
     prodottiTutti: null,
     neg: statoNegozio(),
+    tes: statoTessera(),
   };
 }
 const T = statoIniziale();
@@ -436,6 +461,7 @@ const T = statoIniziale();
 function azzera() {
   Object.assign(T, statoIniziale());
   clearTimeout(attesaRicerca);
+  clearTimeout(attesaTessera);
 }
 
 async function caricaOggi() {
@@ -513,7 +539,9 @@ async function caricaProdotti() {
 function disegna() {
   if (T.prep || fermato) return;
   main.className = "";
-  const viste = { oggi, ordini, prodotti, clienti, negozio };
+  // la scheda Tessera non c'è dove la Tessera è spenta (Task 19): si torna a Oggi
+  if (T.tab === "tessera" && !tesseraQui()) T.tab = "oggi";
+  const viste = { oggi, ordini, prodotti, clienti, negozio, tessera };
   main.replaceChildren(...viste[T.tab]().filter(Boolean)); // un null diventerebbe la scritta «null»
   basso.replaceChildren(barra());
   disegnaBarraNegozi();
@@ -524,6 +552,7 @@ const ICONE = {
   ordini: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 7h12l-1 13H7z"/><path d="M9 7a3 3 0 0 1 6 0"/></svg>',
   prodotti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 19c0-8 6-14 15-14 0 9-6 15-14 15"/><path d="M5 19l8-8"/></svg>',
   clienti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
+  tessera: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><path d="M7 15h4"/></svg>',
   negozio: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3z"/><path d="M10 20v-5h4v5"/></svg>',
 };
 
@@ -534,7 +563,8 @@ function barra() {
       h("i", {}, icona(ICONE[id])), nome, badge ? h("em", {}, String(badge)) : null);
   return h("nav", { class: "tab", "aria-label": "Sezioni" },
     voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"),
-    puoScrivereContenuti(ruolo, negozioId) ? voce("negozio", "Negozio", T.neg.dati?.richiesteNuove) : null);
+    puoScrivereContenuti(ruolo, negozioId) ? voce("negozio", "Negozio", T.neg.dati?.richiesteNuove) : null,
+    tesseraQui() ? voce("tessera", "Tessera", T.oggi?.scontriniDaControllare) : null);
 }
 
 async function cambiaTab(id) {
@@ -557,6 +587,10 @@ async function cambiaTab(id) {
   }
   if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico()]);
   if (id === "prodotti" && !T.prodotti) await caricaProdotti();
+  if (id === "tessera") {
+    T.tes.foto = null;
+    await caricaScontrini();
+  }
   if (id === "negozio") {
     await Promise.all([caricaNegozio(), T.prodottiTutti ? null : caricaProdotti()]);
     if (T.neg.parte === "richieste") await caricaRichieste();
@@ -598,6 +632,7 @@ function oggi() {
     h("img", { class: "frutto sfoc", src: "img/melagrana.webp", alt: "", style: "width:140px;right:-60px;top:330px;transform:rotate(18deg)" }),
     h("section", { class: "corpo entra" },
       riquadroProposte(),
+      riquadroScontrini(),
       h("div", { class: "incasso" },
         h("small", {}, "Da incassare"),
         h("b", {}, formatoPrezzo(g.daIncassareCent)),
@@ -905,8 +940,10 @@ const classeStato = (o) => o.stato === "annullato" ? "stato-et grigio" : DA_PREP
 function dettaglio(o) {
   const det = dettaglioOrdine(o);
   const soldi = (c) => c === null ? "—" : formatoPrezzo(c);
+  const { omaggio } = righeTessera(o);
   return h("div", { class: "dett", role: "region", "aria-label": `Dettaglio dell'ordine n. ${o.numero}` },
     etichettaDaVerificare(o),
+    omaggio ? h("p", { class: "nota omaggio" }, omaggio) : null,
     h("ul", {},
       det.righe.map((r) =>
         h("li", { class: r.esito === "Mancante" || r.esito === "Non preparata" ? "manca" : "" },
@@ -917,6 +954,7 @@ function dettaglio(o) {
       ),
     ),
     o.modalita === "consegna" ? h("div", { class: "fila-dett" }, h("span", {}, "Consegna"), h("b", {}, soldi(det.consegnaCent))) : null,
+    det.scontoCent !== null ? h("div", { class: "fila-dett" }, h("span", {}, "Buono della tessera"), h("b", {}, `− ${formatoPrezzo(det.scontoCent)}`)) : null,
     h("div", { class: "fila-dett tot-dett" }, h("span", {}, "Totale finale"), h("b", {}, soldi(det.totaleFinaleCent))),
     h("p", { class: "inc-dett" }, det.incasso),
   );
@@ -976,7 +1014,9 @@ function schedaOrdine(o) {
     ),
     h("p", { class: "info" }, info.join(" · ")),
     consegnaTesto(o) ? h("p", { class: "info" }, consegnaTesto(o)) : null,
+    righeTessera(o).buono ? h("p", { class: "info" }, `${righeTessera(o).buono}, già tolto dal totale`) : null,
     o.note ? h("p", { class: "nota" }, o.note) : null,
+    righeTessera(o).omaggio ? h("p", { class: "nota omaggio" }, righeTessera(o).omaggio) : null,
     h("span", { class: classeEt }, etichetta),
     etichettaDaVerificare(o),
     o.incassatoAlle
@@ -1651,6 +1691,533 @@ async function chiediCodice(c) {
   if (r.ok) T.cli.codice = { codice: String(r.dati.codice), scade: r.dati.scade };
   else toast(r.errore);
   disegna();
+}
+
+// ------------------------------------------------------------------ Tessera: scontrini, buoni, tessera del cliente
+function statoTessera() {
+  return {
+    scontrini: null, // GET /t/scontrini (dal più vecchio)
+    errore: null,
+    corregge: null, // id dello scontrino con data, numero e totale aperti
+    forma: {}, // id → { data, numero, totale, errore }: i campi della correzione
+    rifiuta: null, // id dello scontrino con il motivo del rifiuto aperto
+    motivo: "",
+    foto: null, // link della foto ingrandita
+    codice: "", // «Usa un buono»
+    buono: null,
+    erroreBuono: null,
+    usato: null, // codice appena segnato usato
+    q: "", // «Cerca un cliente»
+    elenco: null,
+    erroreCerca: null,
+    cliente: null, // { id, nome, telefono } aperto
+    tessera: null,
+    erroreTessera: null,
+    verso: 1, // +1 aggiungi, −1 togli
+    quanti: "1",
+    motivoTimbri: "",
+    correzione: null, // { chiave, firma } della correzione in corso: riusata solo per ripetere gli stessi dati
+    annulla: null, // id del buono di cui si chiede conferma dell'annullo
+    giorno: "",
+    mese: "",
+  };
+}
+
+/** Una richiesta per volta per scontrino, buono o cliente: il secondo tocco non parte (e il tasto è spento). */
+const inVolo = unaPerChiave();
+const inCorsoTessera = (chiave) => inVolo.occupata(chiave);
+async function azioneTessera(chiave, chiamata, fatto) {
+  if (inCorsoTessera(chiave)) return;
+  const p = inVolo(chiave, chiamata);
+  disegna();
+  const r = await p;
+  await fatto(r);
+  if (T.tab === "tessera" && !occupato(main)) disegna();
+}
+
+async function caricaScontrini() {
+  const r = await api.scontriniDaControllare();
+  if (r.ok) {
+    T.tes.scontrini = r.dati.scontrini;
+    T.tes.errore = null;
+    if (T.oggi) T.oggi.scontriniDaControllare = r.dati.scontrini.length;
+  } else T.tes.errore = r.errore;
+}
+
+/** Lo scontrino deciso (o non più da controllare) esce dall'elenco e dal numero arancione. */
+function togliScontrino(id) {
+  const X = T.tes;
+  X.scontrini = (X.scontrini ?? []).filter((s) => s.id !== id);
+  delete X.forma[id];
+  if (X.corregge === id) X.corregge = null;
+  if (X.rifiuta === id) { X.rifiuta = null; X.motivo = ""; }
+  if (T.oggi) T.oggi.scontriniDaControllare = X.scontrini.length;
+}
+
+/** In «Oggi», solo se ce ne sono e la tessera è di chi guarda: il numero arancione degli scontrini da controllare. */
+function riquadroScontrini() {
+  const n = T.oggi?.scontriniDaControllare ?? 0;
+  if (n <= 0 || !tesseraQui()) return null;
+  return h("button", { class: "rigav vetro scontrini-oggi", onclick: () => cambiaTab("tessera") },
+    h("span", { class: "txt" },
+      h("strong", {}, n === 1 ? "1 scontrino da controllare" : `${n} scontrini da controllare`),
+      h("span", {}, "Tessera: li approvi o li rifiuti dalla foto"),
+    ),
+    h("span", { class: "conta" }, String(n)),
+  );
+}
+
+function tessera() {
+  const X = T.tes;
+  if (X.cliente) return schedaTessera();
+  return [
+    testa("Tessera", () => cambiaTab("oggi")),
+    h("section", { class: "foglio" },
+      h("div", { class: "dentro tes" }, panScontrini(), panBuono(), panCerca()),
+    ),
+    zoomFoto(),
+  ];
+}
+
+// ---- scontrini da controllare
+function panScontrini() {
+  const X = T.tes;
+  let corpo;
+  if (X.errore && !X.scontrini) corpo = h("p", { class: "errore-box" }, X.errore);
+  else if (!X.scontrini) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
+  else if (X.scontrini.length === 0) corpo = h("p", { class: "vuoto-msg" }, "Nessuno scontrino da controllare.");
+  else corpo = X.scontrini.map(schedaScontrino);
+  const n = X.scontrini?.length ?? 0;
+  return h("div", { class: "pan", role: "region", "aria-label": "Scontrini da controllare" },
+    h("h3", {}, "Scontrini da controllare", n > 0 ? h("span", { class: "conta" }, String(n)) : null),
+    corpo,
+  );
+}
+
+function schedaScontrino(s) {
+  const X = T.tes;
+  const letto = lettoScontrinoTesto(s);
+  const motivo = motivoBancoTesto(s.motivo);
+  const foto = linkFotoSicuro(s.foto);
+  const occ = inCorsoTessera("scontrino:" + s.id);
+  const stima = timbriStimati(s.totaleCent);
+  const senzaDati = mancanoDatiScontrino(s);
+  return h("article", { class: "sc" },
+    foto
+      ? h("button", { class: "f", "aria-label": "Ingrandisci la foto dello scontrino", onclick: () => { X.foto = foto; disegna(); requestAnimationFrame(() => main.querySelector(".zoom")?.focus()); } },
+        h("img", { src: foto, alt: "", loading: "lazy", onerror: (e) => e.target.closest(".f")?.classList.add("rotta") }))
+      : h("span", { class: "f vuota" }, "Senza foto"),
+    h("div", { class: "dati" },
+      h("p", {}, h("b", {}, s.cliente ? nomeCorto(s.cliente.nome) : "Profilo eliminato"), ` · ${quandoScontrinoTesto(s.creato, new Date())}`),
+      h("p", {}, letto.testo, letto.totale ? h("b", {}, letto.totale) : null),
+      h("p", { class: "chips" },
+        motivo ? h("span", { class: "mot" }, motivo) : null,
+        s.controlloMac === "discordante" ? h("span", { class: "mot" }, "Mac: dati diversi") : null,
+        s.controlloMac === "ok" ? h("span", { class: "mot ok" }, "Mac: ok") : null,
+      ),
+      X.corregge === s.id ? formaCorrezione(s, occ) : null,
+      X.rifiuta === s.id ? formaRifiuto(s, occ) : null,
+      X.corregge === s.id || X.rifiuta === s.id ? null : h("div", { class: "az" },
+        h("button", {
+          class: "si", disabled: occ || !s.cliente,
+          onclick: () => (senzaDati ? apriCorrezione(s) : approva(s, {})),
+        }, stima && !senzaDati ? `Approva (+${stima})` : "Approva"),
+        h("button", { class: "no", disabled: occ, onclick: () => { X.rifiuta = s.id; X.motivo = ""; X.corregge = null; disegna(); } }, "Rifiuta"),
+        h("button", { class: "cor", disabled: occ || !s.cliente, onclick: () => apriCorrezione(s) }, "Correggi totale"),
+      ),
+    ),
+  );
+}
+
+function apriCorrezione(s) {
+  const X = T.tes;
+  X.forma[s.id] ??= { data: s.data ?? "", numero: s.numero ?? "", totale: s.totaleCent === null ? "" : formatoPrezzo(s.totaleCent).replace(" €", ""), errore: null };
+  X.corregge = s.id;
+  X.rifiuta = null;
+  disegna();
+}
+
+function formaCorrezione(s, occ) {
+  const X = T.tes;
+  const F = X.forma[s.id];
+  const campo = (etichetta, k, attr) =>
+    h("label", { class: "campo-t" }, h("span", {}, etichetta),
+      h("input", { ...attr, value: F[k], autocomplete: "off", oninput: (e) => (F[k] = e.target.value) }));
+  return h("div", { class: "correggi" },
+    campo("Data", "data", { type: "date" }),
+    campo("Numero", "numero", { type: "text", placeholder: "2446-0031", inputmode: "numeric", maxlength: "13" }),
+    campo("Totale €", "totale", { type: "text", placeholder: "27,40", inputmode: "decimal", maxlength: "10" }),
+    F.errore ? h("p", { class: "errore-box" }, F.errore) : null,
+    h("div", { class: "az" },
+      h("button", {
+        class: "si", disabled: occ,
+        onclick: () => {
+          const c = corpoApprova(F);
+          if ("errore" in c) { F.errore = c.errore; disegna(); return; }
+          F.errore = null;
+          approva(s, c.corpo);
+        },
+      }, "Approva con questi dati"),
+      h("button", { class: "cor", disabled: occ, onclick: () => { X.corregge = null; disegna(); } }, "Chiudi"),
+    ),
+  );
+}
+
+function formaRifiuto(s, occ) {
+  const X = T.tes;
+  const tasto = h("button", {
+    class: "no pieno", disabled: !puoRifiutare(X.motivo, occ), onclick: () => rifiuta(s),
+  }, "Rifiuta");
+  return h("div", { class: "correggi" },
+    h("label", { class: "campo-t" }, h("span", {}, "Motivo del rifiuto"),
+      h("input", {
+        type: "text", maxlength: "120", value: X.motivo, placeholder: "Scontrino di un altro negozio", autocomplete: "off",
+        oninput: (e) => { X.motivo = e.target.value; tasto.disabled = !puoRifiutare(X.motivo, inCorsoTessera("scontrino:" + s.id)); },
+        onkeydown: (e) => { if (e.key === "Enter" && !tasto.disabled) rifiuta(s); },
+      })),
+    h("div", { class: "az" }, tasto,
+      h("button", { class: "cor", disabled: occ, onclick: () => { X.rifiuta = null; X.motivo = ""; disegna(); } }, "Chiudi")),
+  );
+}
+
+/** «Approva»: con `campi` vuoti valgono i dati letti. Il numero dei timbri lo dice il server (giorno doppio compreso). */
+function approva(s, campi) {
+  return azioneTessera("scontrino:" + s.id, () => api.decidiScontrino(s.id, "approva", campi), (r) => {
+    if (r.ok) {
+      togliScontrino(s.id);
+      toast(`Approvato, ${nomeCorto(s.cliente?.nome)}: +${r.dati.timbri} ${r.dati.timbri === 1 ? "timbro" : "timbri"}.`, "ok", 4000);
+    } else esitoScontrinoNonRiuscito(s, r, "approvare");
+  });
+}
+
+function rifiuta(s) {
+  const X = T.tes;
+  if (!puoRifiutare(X.motivo, inCorsoTessera("scontrino:" + s.id))) return;
+  const motivo = X.motivo.trim();
+  return azioneTessera("scontrino:" + s.id, () => api.decidiScontrino(s.id, "rifiuta", { motivo }), (r) => {
+    if (r.ok) {
+      togliScontrino(s.id);
+      toast("Scontrino rifiutato.", "ok");
+    } else esitoScontrinoNonRiuscito(s, r, "rifiutare");
+  });
+}
+
+/** 409 con `motivo`: si dice perché e lo scontrino resta; «non più da controllare»: esce e l'elenco si rilegge. */
+async function esitoScontrinoNonRiuscito(s, r, azione) {
+  const perche = motivoBancoTesto(r.extra?.motivo);
+  if (r.stato === 409 && perche) return toast(`Non si può ${azione}: ${perche}.`);
+  toast(r.errore);
+  if (r.stato === 409 || r.stato === 404) {
+    togliScontrino(s.id);
+    await caricaScontrini();
+  }
+}
+
+/** Foto ingrandita sopra la pagina; si chiude col tasto, toccando fuori o con Esc. Il link vale 5 minuti. */
+function zoomFoto() {
+  const X = T.tes;
+  if (!X.foto) return null;
+  const chiudi = () => { X.foto = null; disegna(); };
+  return h("div", {
+    class: "zoom", role: "dialog", "aria-modal": "true", "aria-label": "Foto dello scontrino", tabindex: "-1",
+    onclick: (e) => { if (e.target === e.currentTarget) chiudi(); },
+    onkeydown: (e) => { if (e.key === "Escape") chiudi(); },
+  },
+    h("img", {
+      src: X.foto, alt: "Foto dello scontrino",
+      onerror: () => { toast("La foto non si apre più: rileggo l'elenco."); X.foto = null; caricaScontrini().then(disegna); },
+    }),
+    h("button", { class: "pill chiudi", onclick: chiudi }, "Chiudi"),
+  );
+}
+
+// ---- usa un buono
+function panBuono() {
+  const X = T.tes;
+  const campo = h("input", {
+    type: "text", value: X.codice, placeholder: "K7P4HM", maxlength: "12", autocomplete: "off", autocapitalize: "characters",
+    spellcheck: "false", "aria-label": "Codice del buono",
+    oninput: (e) => (X.codice = e.target.value),
+    onkeydown: (e) => { if (e.key === "Enter") cercaBuono(); },
+  });
+  return h("div", { class: "pan", role: "region", "aria-label": "Usa un buono" },
+    h("h3", {}, "Usa un buono"),
+    h("div", { class: "campo codice" }, campo, h("button", { class: "vai", onclick: () => cercaBuono() }, "Cerca")),
+    X.erroreBuono ? h("p", { class: "errore-box" }, X.erroreBuono) : null,
+    X.usato ? h("p", { class: "fatto", role: "status" }, `Buono ${X.usato} segnato come usato.`) : null,
+    X.buono ? schedaBuono(X.buono) : null,
+  );
+}
+
+async function cercaBuono() {
+  const X = T.tes;
+  X.usato = null;
+  X.buono = null;
+  const codice = normalizzaCodiceBuono(X.codice);
+  if (!codice) {
+    X.erroreBuono = "Il codice ha 6 lettere e numeri, come K7P4HM.";
+    return disegna();
+  }
+  X.codice = codice;
+  X.erroreBuono = null;
+  const r = await api.cercaBuono(codice);
+  if (normalizzaCodiceBuono(X.codice) !== codice) return; // nel frattempo ha scritto altro
+  if (r.ok) X.buono = r.dati.buono;
+  else X.erroreBuono = r.errore;
+  if (T.tab === "tessera") disegna();
+}
+
+function schedaBuono(b) {
+  const v = buonoBancoTesto(b, new Date());
+  const occ = inCorsoTessera("buono:" + b.codice);
+  return h("div", { class: "trovato" },
+    h("p", {}, h("b", {}, v.titolo), ` · ${v.cliente}`),
+    h("p", {}, v.riga),
+    v.avviso ? h("p", { class: "mot" }, v.avviso) : null,
+    v.usabile ? h("button", { class: "bott", disabled: occ, onclick: () => segnaUsato(b) }, "Segna usato") : null,
+  );
+}
+
+function segnaUsato(b) {
+  const X = T.tes;
+  return azioneTessera("buono:" + b.codice, () => api.usaBuono(b.codice), async (r) => {
+    if (r.ok) {
+      X.buono = null;
+      X.usato = b.codice;
+      X.codice = "";
+    } else {
+      X.erroreBuono = r.errore;
+      // il buono è cambiato (già usato, scelto in un ordine): si mostra com'è ora
+      const n = await api.cercaBuono(b.codice);
+      X.buono = n.ok ? n.dati.buono : null;
+    }
+  });
+}
+
+// ---- cerca un cliente
+let attesaTessera = null;
+function panCerca() {
+  const X = T.tes;
+  const campo = h("input", {
+    type: "search", value: X.q, placeholder: "Nome o telefono", autocomplete: "off", "aria-label": "Cerchi un cliente per nome o telefono",
+    oninput: (e) => {
+      X.q = e.target.value;
+      clearTimeout(attesaTessera);
+      attesaTessera = setTimeout(async () => { await cercaClientiTessera(); risultati.replaceChildren(...elencoTessera()); }, 350);
+    },
+    onkeydown: (e) => { if (e.key === "Enter") vai(); },
+  });
+  const risultati = h("div", { class: "risultati" }, ...elencoTessera());
+  const vai = async () => { clearTimeout(attesaTessera); await cercaClientiTessera(); risultati.replaceChildren(...elencoTessera()); };
+  return h("div", { class: "pan", role: "region", "aria-label": "Cerca un cliente" },
+    h("h3", {}, "Cerca un cliente"),
+    h("div", { class: "campo" }, campo, h("button", { class: "vai", onclick: vai }, "Cerca")),
+    risultati,
+  );
+}
+
+async function cercaClientiTessera() {
+  const X = T.tes;
+  const q = X.q.trim();
+  if (q.length < 2) {
+    X.elenco = null;
+    X.erroreCerca = null;
+    return;
+  }
+  const r = await api.clienti(q);
+  if (X.q.trim() !== q) return;
+  X.elenco = r.ok ? r.dati.clienti : null;
+  X.erroreCerca = r.ok ? null : r.errore;
+}
+
+function elencoTessera() {
+  const X = T.tes;
+  if (X.erroreCerca) return [h("p", { class: "errore-box" }, X.erroreCerca)];
+  if (X.q.trim().length < 2 || !X.elenco) return [h("p", { class: "spiega" }, "Timbri, buoni, livello, compleanno; aggiungi o togli timbri con il motivo.")];
+  if (X.elenco.length === 0) return [h("p", { class: "spiega" }, "Nessun cliente trovato.")];
+  return X.elenco.map((c) =>
+    h("button", { class: "cl", onclick: () => apriTessera(c) },
+      h("span", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
+      h("span", { style: "min-width:0" }, h("strong", {}, c.nome), h("span", {}, c.telefono ?? "senza telefono"), etichettaDaVerificare(c)),
+      h("span", { class: "freccia", "aria-hidden": "true" }, "›"),
+    )
+  );
+}
+
+function apriTessera(c) {
+  const X = T.tes;
+  Object.assign(X, {
+    cliente: c, tessera: null, erroreTessera: null, verso: 1, quanti: "1", motivoTimbri: "", annulla: null, giorno: "", mese: "",
+    correzione: null,
+  });
+  disegna();
+  window.scrollTo(0, 0);
+  caricaTessera(c);
+}
+
+async function caricaTessera(c) {
+  const X = T.tes;
+  const r = await api.tesseraCliente(c.id);
+  if (X.cliente?.id !== c.id) return;
+  if (r.ok) {
+    X.tessera = r.dati;
+    X.erroreTessera = null;
+  } else X.erroreTessera = r.errore;
+  if (T.tab === "tessera" && !occupato(main)) disegna();
+}
+
+function schedaTessera() {
+  const X = T.tes;
+  const c = X.cliente;
+  const t = X.tessera;
+  const chiudi = () => { X.cliente = null; X.tessera = null; X.annulla = null; disegna(); };
+  let corpo;
+  if (X.erroreTessera && !t) corpo = [h("p", { class: "errore-box" }, X.erroreTessera)];
+  else if (!t) corpo = [h("p", { class: "vuoto-msg" }, "Un momento...")];
+  else corpo = [panSaldo(t), panCorrezione(c), panBuoniCliente(c, t), panCompleanno(c, t), panMovimenti(t)];
+  return [
+    testa(c.nome, chiudi),
+    h("section", { class: "foglio" }, h("div", { class: "dentro tes" }, ...corpo)),
+  ];
+}
+
+function panSaldo(t) {
+  const l = t.livello ?? {};
+  return h("div", { class: "pan" },
+    h("h3", {}, "Tessera", h("span", { class: "livello" }, String(l.nome ?? ""))),
+    h("p", { class: "saldo" }, h("b", {}, String(t.saldo)), t.saldo === 1 ? " timbro" : " timbri",
+      t.saldo >= 0 ? ` · ne mancano ${t.mancanoAlBuono} al buono da 5 €` : " · i prossimi timbri coprono prima questo debito"),
+    h("p", { class: "spiega" }, `Spese timbrate negli ultimi 12 mesi: ${l.spese12Mesi ?? 0}`
+      + (l.prossimo ? ` · ${l.prossimo.mancano} al livello «${l.prossimo.nome}»` : "")),
+    t.provvisorio ? h("p", { class: "mot" }, "Numero da verificare in negozio") : null,
+  );
+}
+
+function panCorrezione(c) {
+  const X = T.tes;
+  const occ = inCorsoTessera("cliente:" + c.id);
+  const tasto = (verso, testo) =>
+    h("button", { class: verso > 0 ? "si" : "no pieno", disabled: occ, onclick: () => correggi(c, verso) }, testo);
+  return h("div", { class: "pan" },
+    h("h3", {}, "Aggiungi o togli timbri"),
+    h("div", { class: "correggi" },
+      h("label", { class: "campo-t corto" }, h("span", {}, "Quanti"),
+        h("input", { type: "text", inputmode: "numeric", maxlength: "2", value: X.quanti, autocomplete: "off", oninput: (e) => (X.quanti = e.target.value) })),
+      h("label", { class: "campo-t" }, h("span", {}, "Motivo"),
+        h("input", {
+          type: "text", maxlength: "120", value: X.motivoTimbri, placeholder: "Tessera di carta", autocomplete: "off",
+          oninput: (e) => (X.motivoTimbri = e.target.value),
+        })),
+      h("div", { class: "az" }, tasto(1, "Aggiungi timbri"), tasto(-1, "Togli timbri")),
+      h("p", { class: "spiega" },
+        "Se il cliente non ha spese timbrate da più di 6 mesi, il giro automatico azzera i suoi timbri entro una decina di minuti: anche quelli aggiunti qui."),
+    ),
+  );
+}
+
+function correggi(c, verso) {
+  const X = T.tes;
+  const quanti = quantiCorrezione(X.quanti);
+  const motivo = X.motivoTimbri.trim();
+  if (quanti === null) return toast("Scriva quanti timbri, da 1 a 50.");
+  if (!motivo || motivo.length > 120) return toast("Scriva il motivo (fino a 120 caratteri).");
+  const firma = firmaCorrezione(c.id, quanti, verso, motivo);
+  X.correzione = chiaveCorrezione(X.correzione, firma, () => crypto.randomUUID());
+  const chiave = X.correzione.chiave;
+  const prima = X.tessera?.saldo ?? null;
+  return azioneTessera("cliente:" + c.id, () => api.correggiTimbri(c.id, verso * quanti, motivo, chiave), async (r) => {
+    // dopo una risposta definitiva la chiave si butta; dopo un errore di rete resta, ma vale solo per gli stessi dati
+    if (r.ok || (r.stato >= 400 && r.stato < 500)) X.correzione = null;
+    if (r.ok) {
+      X.quanti = "1";
+      X.motivoTimbri = "";
+      const buono = verso > 0 && prima !== null && r.dati.saldo < prima + quanti ? " Nuovo buono da 5 € fra i suoi buoni." : "";
+      toast(`${verso > 0 ? "Aggiunti" : "Tolti"} ${quanti} ${quanti === 1 ? "timbro" : "timbri"}. Ora ne ha ${r.dati.saldo}.${buono}`, "ok", 5000);
+    } else toast(r.errore);
+    await caricaTessera(c);
+  });
+}
+
+function panBuoniCliente(c, t) {
+  const X = T.tes;
+  const occ = inCorsoTessera("cliente:" + c.id);
+  const buoni = (t.buoni ?? []).filter((b) => b.stato === "attivo" || b.stato === "scaduto");
+  return h("div", { class: "pan" },
+    h("h3", {}, "Buoni"),
+    buoni.length === 0 ? h("p", { class: "spiega" }, "Nessun buono attivo.") : null,
+    ...buoni.map((b) => {
+      const v = buonoBancoTesto(b, new Date());
+      return h("div", { class: "trovato" },
+        h("p", {}, h("b", {}, v.titolo), ` · ${b.codice}`),
+        h("p", {}, v.riga),
+        v.avviso ? h("p", { class: "mot" }, v.avviso) : null,
+        X.annulla === b.id
+          ? h("div", { class: "az" },
+            h("button", { class: "no pieno", disabled: occ, onclick: () => annullaBuono(c, b) }, "Sì, annulla il buono"),
+            h("button", { class: "cor", disabled: occ, onclick: () => { X.annulla = null; disegna(); } }, "No"))
+          : b.stato === "attivo" && !b.inOrdine
+          ? h("div", { class: "az" }, h("button", { class: "cor", disabled: occ, onclick: () => { X.annulla = b.id; disegna(); } }, "Annulla buono"))
+          : null,
+      );
+    }),
+  );
+}
+
+function annullaBuono(c, b) {
+  const X = T.tes;
+  return azioneTessera("cliente:" + c.id, () => api.annullaBuono(c.id, b.id), async (r) => {
+    X.annulla = null;
+    if (r.ok) toast(`Buono ${b.codice} annullato.`, "ok");
+    else toast(r.errore);
+    await caricaTessera(c);
+  });
+}
+
+function panCompleanno(c, t) {
+  const X = T.tes;
+  const occ = inCorsoTessera("cliente:" + c.id);
+  if (t.provvisorio) {
+    return h("div", { class: "pan" }, h("h3", {}, "Compleanno"), h("p", { class: "spiega" }, "Prima si verifica il numero del cliente in negozio."));
+  }
+  const scelta = (k, n, nomi) =>
+    h("select", { "aria-label": k === "giorno" ? "Giorno" : "Mese", onchange: (e) => (X[k] = e.target.value) },
+      h("option", { value: "" }, k === "giorno" ? "Giorno" : "Mese"),
+      ...Array.from({ length: n }, (_, i) => h("option", { value: String(i + 1), selected: X[k] === String(i + 1) }, nomi ? nomi[i] : String(i + 1))));
+  return h("div", { class: "pan" },
+    h("h3", {}, "Compleanno"),
+    h("p", { class: "saldo" }, compleannoTesto(t.compleanno)),
+    h("div", { class: "campo" }, scelta("giorno", 31), scelta("mese", 12, MESI),
+      h("button", { class: "vai", disabled: occ, onclick: () => salvaCompleanno(c) }, "Salva")),
+    h("p", { class: "spiega" }, "Il regalo di compleanno parte solo dopo 30 giorni da quando il compleanno è scritto."),
+  );
+}
+
+function salvaCompleanno(c) {
+  const X = T.tes;
+  const giorno = Number(X.giorno), mese = Number(X.mese);
+  if (!giorno || !mese) return toast("Scelga giorno e mese.");
+  return azioneTessera("cliente:" + c.id, () => api.compleanno(c.id, giorno, mese), async (r) => {
+    if (r.ok) {
+      X.giorno = "";
+      X.mese = "";
+      toast("Compleanno salvato.", "ok");
+    } else toast(r.errore);
+    await caricaTessera(c);
+  });
+}
+
+const ORIGINI = { ordine: "Ordine", scontrino: "Scontrino", correzione: "Correzione", scadenza: "Scadenza", buono: "Buono creato" };
+function panMovimenti(t) {
+  const v = (t.movimenti ?? []).slice(0, 10);
+  return h("div", { class: "pan" },
+    h("h3", {}, "Ultimi movimenti"),
+    v.length === 0 ? h("p", { class: "spiega" }, "Ancora nessun movimento.") : null,
+    ...v.map((m) =>
+      h("p", { class: "mov" },
+        h("b", { class: m.quanti < 0 ? "meno" : "" }, m.quanti > 0 ? `+${m.quanti}` : String(m.quanti)),
+        ` ${ORIGINI[m.origine] ?? String(m.origine)}${m.motivo ? ` · ${m.motivo}` : ""} · ${quandoScontrinoTesto(m.creato, new Date())}`)
+    ),
+  );
 }
 
 // ------------------------------------------------------------------ Negozio: banco in foto, storie, richieste

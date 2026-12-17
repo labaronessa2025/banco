@@ -145,6 +145,30 @@ export function crea({ base, chiave, negozio, fetch }) {
     richieste: () => chiama("GET", "/t/richieste"),
     /** @param {number[]} ids */
     richiesteLette: (ids) => chiama("POST", "/t/richieste/lette", { ids }),
+    // ---- tessera (titolare; il supervisore solo dentro Galatina, altrimenti il server risponde 403)
+    /** Scontrini in verifica, dal più vecchio, col cliente e il link alla foto (vale 5 minuti). */
+    scontriniDaControllare: () => chiama("GET", "/t/scontrini"),
+    /**
+     * «Approva» (con i dati corretti dal titolare, quelli non detti restano i letti) o «Rifiuta» (con il motivo).
+     * @param {string} id @param {"approva" | "rifiuta"} decisione
+     * @param {{ data?: string; numero?: string; totaleCent?: number; motivo?: string }} [campi]
+     */
+    decidiScontrino: (id, decisione, campi) => chiama("POST", "/t/scontrino", { id, decisione, ...(campi ?? {}) }),
+    /** @param {string} codice già normalizzato (normalizzaCodiceBuono) */
+    cercaBuono: (codice) => chiama("GET", "/t/buono?" + new URLSearchParams({ codice })),
+    /** «Segna usato»: il server lo scrive solo se il buono è ancora attivo e libero (due tocchi = uno). @param {string} codice */
+    usaBuono: (codice) => chiama("POST", "/t/buono/usa", { codice }),
+    /** La tessera del cliente come la vede l'app, con 100 movimenti e i suoi scontrini. @param {string} id del cliente */
+    tesseraCliente: (id) => chiama("GET", "/t/cliente/tessera?" + new URLSearchParams({ id })),
+    /**
+     * Timbri in più o in meno (−50..50, mai 0) con il motivo; `chiave` è del tocco: ripetuta non scrive due volte.
+     * @param {string} id @param {number} quanti @param {string} motivo @param {string} chiave
+     */
+    correggiTimbri: (id, quanti, motivo, chiave) => chiama("POST", "/t/cliente/timbri", { id, quanti, motivo, chiave }),
+    /** @param {string} id del cliente @param {string} buonoId */
+    annullaBuono: (id, buonoId) => chiama("POST", "/t/cliente/buono/annulla", { id, buonoId }),
+    /** @param {string} id del cliente @param {number} giorno @param {number} mese */
+    compleanno: (id, giorno, mese) => chiama("POST", "/t/cliente/compleanno", { id, giorno, mese }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -706,10 +730,11 @@ const ESITO_TESTO = { pronta: "Pronta", mancante: "Mancante", da_fare: "Non prep
 
 /**
  * Dettaglio di un ordine chiuso per il titolare: per ogni riga prodotto, quantità chiesta, quantità o peso reale, esito e
- * importo; poi consegna addebitata, totale finale e incasso. Importi delle righe più consegna = totale finale.
+ * importo; poi consegna addebitata, buono della tessera tolto (`scontoCent`, null senza), totale finale e incasso.
+ * Importi delle righe più consegna meno buono = totale finale.
  * @param {{ righe: { nome: string; unita: string; prezzoCent: number; qtaMilli: number; pezzi?: number | null; esito: string;
  *   qtaRealeMilli: number | null; sostitutoNome: string | null; sostitutoPrezzoCent: number | null }[];
- *   costoConsegnaCent: number; totaleFinaleCent: number | null; stato: string; modalita: string;
+ *   costoConsegnaCent: number; scontoBuonoCent?: number; totaleFinaleCent: number | null; stato: string; modalita: string;
  *   incassatoAlle: string | null; incassoMetodo: string | null }} o
  */
 export function dettaglioOrdine(o) {
@@ -723,7 +748,40 @@ export function dettaglioOrdine(o) {
   const finale = typeof o.totaleFinaleCent === "number" ? o.totaleFinaleCent : null;
   // come totaleFinaleCent: la consegna si addebita solo se almeno una riga è stata preparata (totale > 0)
   const consegnaCent = finale === null ? null : finale > 0 && o.modalita === "consegna" ? o.costoConsegnaCent : 0;
-  return { righe, consegnaCent, totaleFinaleCent: finale, incasso: incassoTesto(o) };
+  return { righe, consegnaCent, scontoCent: scontoTolto(o), totaleFinaleCent: finale, incasso: incassoTesto(o) };
+}
+
+/**
+ * Lo sconto del buono della tessera in un ordine del titolare. Prima della pesata quello deciso all'ordine
+ * (`scontoBuonoCent`); dopo, quello davvero tolto: righe + consegna − totale finale, come `totaleFinaleCent` di logica.ts
+ * (mai oltre la merce pesata, 0 con tutte le righe mancanti). Null se non c'è (o nella vista del dipendente, senza importi).
+ * @param {{ righe: any[]; scontoBuonoCent?: number; costoConsegnaCent?: number; totaleFinaleCent?: number | null; modalita?: string }} o
+ * @returns {number | null}
+ */
+function scontoTolto(o) {
+  const sconto = o.scontoBuonoCent;
+  if (typeof sconto !== "number" || !(sconto > 0)) return null;
+  const finale = o.totaleFinaleCent;
+  if (typeof finale !== "number") return sconto;
+  const merce = o.righe.reduce((t, r) => t + (importoRigaCent(r) ?? 0), 0);
+  const preparata = o.righe.some((r) => r.esito === "pronta" || r.esito === "sostituita");
+  const consegna = preparata && o.modalita === "consegna" ? o.costoConsegnaCent ?? 0 : 0;
+  const tolto = preparata ? merce + consegna - finale : 0;
+  return tolto > 0 ? tolto : null;
+}
+
+/**
+ * Le righe della tessera di un ordine al banco: l'omaggio da preparare (testo del server, «Omaggio: vassoio di frutta»: lo
+ * vedono titolare e chi prepara) e, solo per il titolare, il buono che spiega il totale («Buono della tessera − 5,00 €»).
+ * @param {{ omaggio?: string; righe: any[]; scontoBuonoCent?: number; costoConsegnaCent?: number; totaleFinaleCent?: number | null; modalita?: string }} o
+ * @returns {{ omaggio: string | null; buono: string | null }}
+ */
+export function righeTessera(o) {
+  const sconto = scontoTolto(o);
+  return {
+    omaggio: typeof o.omaggio === "string" && o.omaggio !== "" ? o.omaggio : null,
+    buono: sconto === null ? null : `Buono della tessera − ${formatoPrezzo(sconto)}`,
+  };
 }
 
 /**
@@ -1092,3 +1150,225 @@ export function provenienzaDaTesto(testo) {
  * @param {string} ruolo @param {string | null} negozioId
  */
 export const puoScrivereContenuti = (ruolo, negozioId) => !altroNegozio(ruolo, negozioId);
+
+// ---- tessera al banco: calcoli puri
+
+/** Alfabeto dei codici (buono e amico), come ALFABETO_CODICI di supabase/app/_shared/tessera.ts (parità nei test). */
+const ALFABETO_CODICI = "ACDEFGHJKMNPRTUVWXY34679";
+const CODICE_BUONO = new RegExp(`^[${ALFABETO_CODICI}]{6}$`);
+
+/**
+ * Il codice di un buono come lo scrive il titolare: maiuscole, senza spazi; null se non sono 6 caratteri dell'alfabeto
+ * (un codice così non è di nessun buono: non si chiede nemmeno al server).
+ * @param {unknown} t
+ */
+export function normalizzaCodiceBuono(t) {
+  const c = String(t ?? "").replace(/\s+/g, "").toUpperCase();
+  return CODICE_BUONO.test(c) ? c : null;
+}
+
+/**
+ * Motivi degli scontrini per il titolare: quelli della verifica (sull'etichetta arancione) e quelli per cui «Approva» non
+ * passa (409 con `motivo`). Codici di supabase/app/_shared/tessera.ts (parità nei test).
+ * @type {Readonly<Record<string, string>>}
+ */
+export const MOTIVI_BANCO = Object.freeze({
+  lettura_incerta: "Lettura incerta",
+  dal_sito: "Mandato dal sito",
+  negozio_senza_partita_iva: "Negozio senza partita IVA",
+  partita_iva_diversa: "Partita IVA diversa",
+  altro_registratore: "Altro registratore",
+  sopra_100: "Sopra i 100 €",
+  altro_negozio: "Scontrino di un altro negozio",
+  vecchio: "Più di 3 giorni prima del caricamento",
+  futuro: "Data dopo il giorno del caricamento",
+  gia_usato: "Scontrino già usato",
+  uno_al_giorno: "Il cliente ha già uno scontrino accettato quel giorno",
+  gia_ordine: "Coincide con un suo ordine dall'app, già timbrato",
+  troppo_poco: "Sotto i 10 € non dà timbri",
+});
+
+/**
+ * Testo del motivo per il titolare: il codice noto diventa leggibile; un motivo libero (per esempio quello del controllo
+ * a posteriori del Mac) resta com'è. Sempre testo: si mostra con textContent.
+ * @param {unknown} m
+ */
+export function motivoBancoTesto(m) {
+  if (typeof m !== "string" || m.trim() === "") return null;
+  return Object.hasOwn(MOTIVI_BANCO, m) ? MOTIVI_BANCO[m] : m;
+}
+
+/** «Rifiuta» si tocca solo con un motivo (1-120 caratteri, non solo spazi) e nessuna richiesta in corso. @param {unknown} motivo @param {boolean} inCorso */
+export function puoRifiutare(motivo, inCorso) {
+  const t = typeof motivo === "string" ? motivo : "";
+  return !inCorso && t.trim().length > 0 && t.length <= 120;
+}
+
+/** Timbri attesi da un totale (1 ogni 10 €), per il tasto «Approva (+N)»; il giorno doppio lo sa solo il server. @param {number | null | undefined} totaleCent */
+export function timbriStimati(totaleCent) {
+  return Number.isInteger(totaleCent) ? Math.floor(/** @type {number} */ (totaleCent) / 1000) : null;
+}
+
+/** Manca uno fra data, numero e totale: «Approva» apre subito la correzione (gli scontrini dal sito arrivano vuoti). @param {{ numero: unknown; data: unknown; totaleCent: unknown }} s */
+export function mancanoDatiScontrino(s) {
+  return s.numero === null || s.data === null || s.totaleCent === null;
+}
+
+const NUMERO_SCONTRINO = /^\d{1,6}-\d{1,6}$/; // come rotte_banco.ts
+
+/**
+ * I dati corretti dal titolare per «Approva»: data dal campo data (AAAA-MM-GG), numero come 2446-0031, totale in euro.
+ * @param {{ data: string; numero: string; totale: string }} f
+ * @returns {{ corpo: { data: string; numero: string; totaleCent: number } } | { errore: string }}
+ */
+export function corpoApprova(f) {
+  const data = String(f.data ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data) || Number.isNaN(Date.parse(data + "T12:00:00Z"))) return { errore: "Scriva la data dello scontrino." };
+  const numero = String(f.numero ?? "").trim();
+  if (!NUMERO_SCONTRINO.test(numero)) return { errore: "Il numero è come 2446-0031." };
+  const totaleCent = centDaTesto(f.totale);
+  if (totaleCent === null) return { errore: "Scriva il totale, per esempio 27,40." };
+  return { corpo: { data, numero, totaleCent } };
+}
+
+/** «oggi 10:12», «ieri 18:30» o «13/12 09:58», ora di Roma. @param {string} iso @param {Date} adesso */
+export function quandoScontrinoTesto(iso, adesso) {
+  const t = partiRoma(iso);
+  const oggi = partiRoma(adesso).data;
+  const ieri = partiRoma(new Date(Date.parse(oggi + "T12:00:00Z") - 86400000)).data;
+  if (t.data === oggi) return `oggi ${t.ora}`;
+  if (t.data === ieri) return `ieri ${t.ora}`;
+  return `${String(t.g).padStart(2, "0")}/${String(t.m).padStart(2, "0")} ${t.ora}`;
+}
+
+/** «Giovanni Bianchi» → «Giovanni B.»: il cognome con l'iniziale, come nell'anteprima. @param {unknown} nome */
+export function nomeCorto(nome) {
+  const parti = String(nome ?? "").trim().split(/\s+/).filter(Boolean);
+  if (parti.length === 0) return "Cliente";
+  if (parti.length === 1) return parti[0];
+  return `${parti.slice(0, -1).join(" ")} ${parti[parti.length - 1].charAt(0).toUpperCase()}.`;
+}
+
+/** AAAA-MM-GG → «16/12». @param {string} data */
+const giornoMese = (data) => `${data.slice(8, 10)}/${data.slice(5, 7)}`;
+
+/**
+ * Riga «Letto: 16/12 · n. 2446-0031 · » con il totale a parte (in grassetto); i dati mancanti col punto di domanda.
+ * Lo scontrino dal sito arriva senza dati: li scrive il titolare.
+ * @param {{ data: string | null; numero: string | null; totaleCent: number | null; daTelefono: boolean }} s
+ * @returns {{ testo: string; totale: string | null }}
+ */
+export function lettoScontrinoTesto(s) {
+  if (!s.daTelefono && s.data === null && s.numero === null && s.totaleCent === null) {
+    return { testo: "Dal sito: data, numero e totale da scrivere", totale: null };
+  }
+  const inizio = `Letto: ${s.data ? giornoMese(s.data) : "data ?"} · n. ${s.numero ?? "?"} · `;
+  if (s.totaleCent === null) return { testo: inizio + "totale non sicuro", totale: null };
+  return { testo: inizio, totale: formatoPrezzo(s.totaleCent) };
+}
+
+/** Euro tondi senza centesimi («5 €»), gli altri come formatoPrezzo. @param {number} cent */
+const euroBuono = (cent) => (cent % 100 === 0 ? `${cent / 100} €` : formatoPrezzo(cent));
+
+/**
+ * Il buono trovato con «Usa un buono»: «Buono tessera 5 € · Maria Rossi», «Scade il 14/02 · spesa minima 15 €»; si segna
+ * usato solo se è attivo e non scelto in un ordine dall'app (il server ricontrolla tutto).
+ * @param {{ tipo: string; valoreCent: number | null; descrizione: string; scade: string; minimoCent: number; stato: string; inOrdine: boolean; cliente?: { nome?: string } }} b
+ * @param {Date} _adesso
+ */
+export function buonoBancoTesto(b, _adesso) {
+  const valore = typeof b.valoreCent === "number" ? euroBuono(b.valoreCent) : null;
+  const titolo = b.tipo === "timbri" ? `Buono tessera ${valore}` : b.tipo === "amico" ? `Buono amico ${valore}` : `Omaggio: ${b.descrizione}`;
+  const scade = giornoMese(partiRoma(b.scade).data);
+  /** @type {string | null} */
+  let avviso = null;
+  if (b.stato === "scaduto") avviso = `Scaduto il ${scade}.`;
+  else if (b.stato === "usato") avviso = "Già usato.";
+  else if (b.stato === "annullato") avviso = "Annullato.";
+  else if (b.stato !== "attivo") avviso = "Non più attivo.";
+  else if (b.inOrdine) avviso = "È scelto in un ordine dall'app: si usa con quell'ordine.";
+  return {
+    titolo, cliente: String(b.cliente?.nome ?? "Cliente"), riga: `Scade il ${scade} · spesa minima ${euroBuono(b.minimoCent)}`,
+    avviso, usabile: avviso === null,
+  };
+}
+
+/**
+ * Una richiesta per volta per ogni chiave (lo scontrino, il buono, il cliente): il secondo tocco mentre la prima è in
+ * volo riceve la stessa risposta e non parte nulla. `occupata(chiave)` spegne il tasto.
+ * @returns {(<T>(chiave: string, fn: () => Promise<T>) => Promise<T>) & { occupata: (chiave: string) => boolean }}
+ */
+export function unaPerChiave() {
+  /** @type {Map<string, Promise<any>>} */
+  const inVolo = new Map();
+  /** @type {any} */
+  const f = (/** @type {string} */ chiave, /** @type {() => Promise<any>} */ fn) => {
+    const gia = inVolo.get(chiave);
+    if (gia) return gia;
+    const p = fn().finally(() => inVolo.delete(chiave));
+    inVolo.set(chiave, p);
+    return p;
+  };
+  f.occupata = (/** @type {string} */ chiave) => inVolo.has(chiave);
+  return f;
+}
+
+/**
+ * La Tessera è accesa nel negozio `negozioId`? Dalla risposta di `/p/chi` (Task 19): il campo `tessera` del negozio del
+ * codice o, per il supervisore, della voce dell'elenco dei negozi. Senza il campo (server di prima) → spenta.
+ * @param {any} chi la risposta di `/p/chi` (`{ ruolo, negozio, negozi }`), o null
+ * @param {string | null} negozioId
+ */
+export function tesseraDelNegozio(chi, negozioId) {
+  if (!chi || negozioId === null) return false;
+  const voce = (chi.negozi ?? []).find((n) => n.id === negozioId) ?? (chi.negozio?.id === negozioId ? chi.negozio : null);
+  return voce?.tessera === true;
+}
+
+/**
+ * La scheda «Tessera»: solo con la Tessera accesa nel negozio (`accesa`, da `tesseraDelNegozio`); il titolare sempre, il
+ * supervisore solo dentro Galatina (come il server).
+ */
+export const puoUsareTessera = (/** @type {string} */ ruolo, /** @type {string | null} */ negozioId, /** @type {boolean} */ accesa) =>
+  accesa && !altroNegozio(ruolo, negozioId);
+
+/** Il link alla foto dello scontrino entra in un'immagine solo se è un indirizzo http(s). @param {unknown} u */
+export function linkFotoSicuro(u) {
+  if (typeof u !== "string") return null;
+  try {
+    const x = new URL(u);
+    return x.protocol === "https:" || x.protocol === "http:" ? u : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * La firma di una correzione: cliente, timbri, verso e motivo (senza spazi ai bordi). Due tocchi con la stessa firma sono
+ * la stessa correzione. @param {string} clienteId @param {number} quanti @param {number} verso @param {string} motivo
+ */
+export function firmaCorrezione(clienteId, quanti, verso, motivo) {
+  return JSON.stringify([String(clienteId), quanti, verso > 0 ? 1 : -1, String(motivo ?? "").trim()]);
+}
+
+/**
+ * La chiave da mandare con la correzione: quella di prima solo se la firma è la stessa (ripetizione dopo un errore di
+ * rete), altrimenti una nuova. Così una chiave non passa mai a un altro cliente o ad altri timbri.
+ * @param {{ chiave: string, firma: string } | null | undefined} prec @param {string} firma @param {() => string} nuova
+ */
+export function chiaveCorrezione(prec, firma, nuova) {
+  return prec && prec.firma === firma ? prec : { chiave: nuova(), firma };
+}
+
+/** Quanti timbri aggiungere o togliere: un intero da 1 a 50 (il verso lo dà il tasto). @param {unknown} t */
+export function quantiCorrezione(t) {
+  const s = String(t ?? "").trim();
+  if (!/^\d{1,2}$/.test(s)) return null;
+  const n = Number(s);
+  return n >= 1 && n <= 50 ? n : null;
+}
+
+/** Compleanno salvato: «23 dicembre»; senza, «Non indicato». @param {{ giorno: number; mese: number } | null | undefined} c */
+export function compleannoTesto(c) {
+  return c ? `${c.giorno} ${MESI_TESTO[c.mese - 1]}` : "Non indicato";
+}

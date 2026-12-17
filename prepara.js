@@ -1,6 +1,7 @@
 // Preparazione degli ordini: vista del dipendente (elenco e ordine) e vista "Prepara" del titolare.
 // Confine di riservatezza: qui non si mostrano mai prezzi, importi, totali, telefono o indirizzo; si usano solo
-// i campi di vistaDipendente (numero, nome, modalità, fascia, note, righe) anche quando l'ordine arriva dal titolare.
+// i campi di vistaDipendente (numero, nome, modalità, fascia, note, righe, omaggio) anche quando l'ordine arriva dal
+// titolare: della tessera solo l'omaggio da preparare, mai il buono che sconta.
 // I testi del server e dei clienti entrano solo come testo (textContent), mai come HTML.
 import {
   chiaveInByte,
@@ -10,6 +11,7 @@ import {
   pesoDaTesto,
   quantitaRigaTesto,
   quantitaTesto,
+  righeTessera,
   statoNotifiche,
   numeroDaVerificareTesto,
 } from "./api.js";
@@ -406,6 +408,7 @@ export function apriPreparazione(ctx, ordine, azioni) {
       h("section", { class: "foglio" },
         h("div", { class: "dentro" },
           o.note ? h("div", { class: "notaforte" }, o.note) : null,
+          righeTessera(o).omaggio ? h("div", { class: "notaforte omaggio" }, `${righeTessera(o).omaggio}: da preparare insieme all'ordine`) : null,
           o.righe.map(voce),
         ),
       ),
@@ -714,6 +717,7 @@ export function avviaDipendente(ctx, primi, daAprire = null) {
               numeroDaVerificareTesto(o) ? h("span", { class: "stato-et giallo da-verificare" }, numeroDaVerificareTesto(o)) : null,
               h("p", { class: "info" }, quandoTesto(o, oggi)),
               o.note ? h("p", { class: "nota" }, o.note) : null,
+              righeTessera(o).omaggio ? h("p", { class: "nota omaggio" }, righeTessera(o).omaggio) : null,
               o.stato === "in_preparazione" ? h("span", { class: "stato-et giallo" }, "In preparazione") : null,
               h("div", { class: "az" }, h("button", { class: "pill scura", onclick: () => entra(o) }, "Prepara")),
             )
