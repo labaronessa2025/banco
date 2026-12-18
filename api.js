@@ -1186,7 +1186,22 @@ export const MOTIVI_BANCO = Object.freeze({
   uno_al_giorno: "Il cliente ha già uno scontrino accettato quel giorno",
   gia_ordine: "Coincide con un suo ordine dall'app, già timbrato",
   troppo_poco: "Sotto i 10 € non dà timbri",
+  attesa_controllo: "In attesa del controllo automatico",
 });
+
+/**
+ * Gli scontrini in verifica divisi: quelli che chiedono una persona (il numero arancione) e quelli che aspettano solo il
+ * controllo automatico del Mac (motivo `attesa_controllo`: si confermano da soli, il titolare può comunque deciderli).
+ * @template {{ motivo?: unknown }} S @param {S[] | null | undefined} scontrini
+ * @returns {{ aMano: S[]; inAttesa: S[] }}
+ */
+export function dividiScontrini(scontrini) {
+  const v = Array.isArray(scontrini) ? scontrini : [];
+  return {
+    aMano: v.filter((s) => s?.motivo !== "attesa_controllo"),
+    inAttesa: v.filter((s) => s?.motivo === "attesa_controllo"),
+  };
+}
 
 /**
  * Testo del motivo per il titolare: il codice noto diventa leggibile; un motivo libero (per esempio quello del controllo

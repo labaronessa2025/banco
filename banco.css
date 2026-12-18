@@ -495,6 +495,8 @@ body.semplice .bfoto .cartellino,body.semplice .punto-posa{animation:none}
 .tes .pan h3 .livello{background:var(--carta);color:var(--bosco);font:700 12px Figtree;border-radius:999px;padding:3px 10px}
 .tes .spiega{font:500 13px/1.4 Figtree;color:var(--muto);margin-top:10px}
 .tes .vuoto-msg{padding:14px 4px}
+.tes .in-attesa{margin-top:10px;border-top:1px solid rgba(0,0,0,.08);padding-top:8px}
+.tes .in-attesa>summary{cursor:pointer;font:600 14px/1.4 Figtree;color:var(--muto);padding:6px 2px}
 .sc{display:flex;gap:14px;padding:12px 0;border-top:1px solid #0000001a}
 .sc .f{width:86px;height:110px;border-radius:10px;flex:none;overflow:hidden;background:#e8e4da;padding:0;position:relative}
 .sc .f img{width:100%;height:100%;object-fit:cover;object-position:center 35%;display:block}

@@ -94,6 +94,7 @@ import {
   linkFotoSicuro,
   mancanoDatiScontrino,
   motivoBancoTesto,
+  dividiScontrini,
   nomeCorto,
   normalizzaCodiceBuono,
   puoRifiutare,
@@ -1740,7 +1741,7 @@ async function caricaScontrini() {
   if (r.ok) {
     T.tes.scontrini = r.dati.scontrini;
     T.tes.errore = null;
-    if (T.oggi) T.oggi.scontriniDaControllare = r.dati.scontrini.length;
+    if (T.oggi) T.oggi.scontriniDaControllare = dividiScontrini(r.dati.scontrini).aMano.length;
   } else T.tes.errore = r.errore;
 }
 
@@ -1751,7 +1752,7 @@ function togliScontrino(id) {
   delete X.forma[id];
   if (X.corregge === id) X.corregge = null;
   if (X.rifiuta === id) { X.rifiuta = null; X.motivo = ""; }
-  if (T.oggi) T.oggi.scontriniDaControllare = X.scontrini.length;
+  if (T.oggi) T.oggi.scontriniDaControllare = dividiScontrini(X.scontrini).aMano.length;
 }
 
 /** In «Oggi», solo se ce ne sono e la tessera è di chi guarda: il numero arancione degli scontrini da controllare. */
@@ -1785,9 +1786,19 @@ function panScontrini() {
   let corpo;
   if (X.errore && !X.scontrini) corpo = h("p", { class: "errore-box" }, X.errore);
   else if (!X.scontrini) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
-  else if (X.scontrini.length === 0) corpo = h("p", { class: "vuoto-msg" }, "Nessuno scontrino da controllare.");
-  else corpo = X.scontrini.map(schedaScontrino);
-  const n = X.scontrini?.length ?? 0;
+  else {
+    // quelli che aspettano solo il controllo automatico stanno sotto, chiusi e senza numero arancione: si confermano da
+    // soli entro pochi minuti, ma il titolare può aprirli e deciderli (per esempio col Mac spento)
+    const { aMano, inAttesa } = dividiScontrini(X.scontrini);
+    corpo = [
+      aMano.length === 0 ? h("p", { class: "vuoto-msg" }, "Nessuno scontrino da controllare.") : aMano.map(schedaScontrino),
+      inAttesa.length === 0 ? null : h("details", { class: "in-attesa", open: X.attesaAperta === true, ontoggle: (e) => (X.attesaAperta = e.target.open) },
+        h("summary", {}, `In attesa del controllo automatico (${inAttesa.length})`),
+        h("p", { class: "spiega" }, "Si confermano da soli entro pochi minuti. Se vuole, li può decidere anche lei."),
+        inAttesa.map(schedaScontrino)),
+    ];
+  }
+  const n = dividiScontrini(X.scontrini).aMano.length;
   return h("div", { class: "pan", role: "region", "aria-label": "Scontrini da controllare" },
     h("h3", {}, "Scontrini da controllare", n > 0 ? h("span", { class: "conta" }, String(n)) : null),
     corpo,

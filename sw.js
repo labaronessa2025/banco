@@ -6,8 +6,9 @@
 // Versione del banco: sale a ogni cambiamento del banco (qui niente cache: cambia i byte di questo file, così i telefoni
 // prendono subito il service worker nuovo). banco-v2: scheda Tessera (16/12/2026). banco-v3: omaggio e buono a chi prepara,
 // motivi dello scontrino (ondata finale). banco-v4: scheda Tessera solo dove la Tessera è accesa (Task 19).
+// banco-v5: scontrini in attesa del controllo automatico a parte, fuori dal numero arancione (17/12/2026).
 // deno-lint-ignore no-unused-vars
-const VERSIONE = "banco-v4";
+const VERSIONE = "banco-v5";
 const ICONA = "img/icona-192.png";
 const TITOLO_RIPIEGO = "Nuovo ordine";
 
