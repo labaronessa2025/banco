@@ -545,3 +545,37 @@ body.semplice .bfoto .cartellino,body.semplice .punto-posa{animation:none}
 body.semplice .tes .pan{box-shadow:none}
 body:has(.zoom) .tab{display:none}
 .trovato .az .cor{background:#fff}
+/* Vendere (19/12/2026): stessi riquadri bianchi della Tessera */
+.tab:has(>button:nth-child(7)) button{font-size:10.5px}
+.ven .vr{padding:12px 0;border-top:1px solid #0000001a;font:400 14px/1.45 Figtree;overflow-wrap:anywhere}
+.ven .vr .dati{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left}
+.ven .vr b{font-weight:700;font-size:15px}
+.ven .sotto{font:500 13px/1.4 Figtree;color:var(--muto)}
+.ven .riga-leva .leva{margin-left:0;transform:scale(.82)}
+.ven .leva.no{background:#d5dccb}
+.ven .leva[disabled]{opacity:.45;cursor:not-allowed}
+.ven .griglia-codice{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.ven .griglia-codice .campo-t:first-child{grid-column:1/-1}
+.ven .maiuscolo{text-transform:uppercase;font-weight:800;letter-spacing:.06em}
+.ven .campo-t textarea,.ven .campo-t select{border:2px solid #1e6b3433;border-radius:12px;padding:10px 12px;font:500 15px/1.4 Figtree;color:var(--inch);outline:none;width:100%;background:#fff;min-height:44px;resize:vertical}
+.ven .campo-t textarea:focus,.ven .campo-t select:focus{border-color:var(--lime);box-shadow:0 0 0 3px #94c11f33}
+.ven .testo-intero{background:var(--carta);border-radius:12px;padding:10px 12px;font:500 14px/1.45 Figtree;white-space:pre-wrap}
+.ven .kit-foto{width:48px;height:48px;border-radius:10px;object-fit:cover;flex:none}
+.ven .az .aiuto{align-self:center}
+.peso-medio .fino{display:flex;align-items:center;gap:10px}
+.peso-medio select{flex:1;min-width:0;max-width:240px;border:1.5px solid #dfe6d2;border-radius:14px;padding:10px 12px;font:700 15px Figtree;color:var(--inch);background:#fff;min-height:46px}
+.ven .a-capo{white-space:pre-wrap;overflow-wrap:anywhere}
+/* Scheda cliente, «Non ordinano da un po'», prenotati e righe aggiunte (blocco 5, anteprima 11) */
+.scheda-cli .numeri{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px}
+.scheda-cli .num{background:var(--carta);border-radius:14px;padding:10px 12px;min-width:0}
+.scheda-cli .num span{display:block;font:700 11px Figtree;letter-spacing:.06em;text-transform:uppercase;color:var(--muto)}
+.scheda-cli .num b{display:block;font:800 19px/1.2 Bricolage;color:var(--inch);overflow-wrap:anywhere}
+.scheda-cli h4{font:800 12px Figtree;letter-spacing:.08em;text-transform:uppercase;color:var(--muto);margin:14px 0 6px}
+.scheda-cli .chip{font-size:12.5px;padding:6px 11px;white-space:normal}
+.scheda-cli .fissa{font:700 14px/1.4 Figtree}
+.scheda-cli .aiuto{font:600 12px Figtree;color:var(--muto);text-align:right;margin-top:4px}
+.scheda-cli .aiuto.troppo{color:#b8322e}
+.ven .sparito{display:flex;align-items:center;gap:12px}
+.ven .sparito .az{margin-top:0;flex:none}
+.voce.aggiunta{box-shadow:inset 4px 0 0 var(--arancio),0 8px 20px #123f2014}
+.dett li em.aggiunta{display:inline-block;background:#fff1e6;color:#a54b12;border-radius:8px;padding:1px 7px;margin-top:4px}

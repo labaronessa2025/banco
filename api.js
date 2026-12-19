@@ -169,6 +169,40 @@ export function crea({ base, chiave, negozio, fetch }) {
     annullaBuono: (id, buonoId) => chiama("POST", "/t/cliente/buono/annulla", { id, buonoId }),
     /** @param {string} id del cliente @param {number} giorno @param {number} mese */
     compleanno: (id, giorno, mese) => chiama("POST", "/t/cliente/compleanno", { id, giorno, mese }),
+    // ---- «Vendere» (titolare; il supervisore solo dentro Galatina, altrimenti il server risponde 403)
+    /** Codici sconto del negozio, ognuno con `scadeIl` (ultimo giorno valido, AAAA-MM-GG). */
+    codici: () => chiama("GET", "/t/codici"),
+    /**
+     * Codice nuovo: `scade` è il giorno scelto (AAAA-MM-GG), l'ultimo in cui vale; lo stesso codice già nel negozio: 409.
+     * @param {{ codice: string; valoreCent: number; minimoCent: number; scade: string; usiMax: number }} corpo da corpoCodice
+     */
+    creaCodice: (corpo) => chiama("POST", "/t/codici", corpo),
+    /** Interruttore del codice. @param {string} id @param {boolean} attivo */
+    statoCodice: (id, attivo) => chiama("POST", "/t/codice/stato", { id, attivo }),
+    /** Kit, formati convenienza e cassette del negozio, con `fotoUrl`. */
+    kit: () => chiama("GET", "/t/kit"),
+    /**
+     * Crea (senza `id`) o cambia un kit, formato convenienza o cassetta; `tipo` sempre. La foto (JPEG in base64) ha più tempo.
+     * @param {{ id?: string; tipo: "kit" | "convenienza" | "cassetta"; nome?: string; descrizione?: string; prezzoCent?: number; attivo?: boolean; foto?: string }} campi
+     */
+    salvaKit: (campi) => chiama("POST", "/t/kit", campi, true, campi.foto === undefined ? ATTESA_MS : ATTESA_FOTO_MS),
+    /** Regali inviati e non ancora pagati, per data, con `pagaEntro`. */
+    regali: () => chiama("GET", "/t/regali"),
+    /** «Pagato: sblocca»: incassato col metodo scelto; due tocchi = uno. @param {string} id @param {"contanti" | "pos"} metodo */
+    regaloPagato: (id, metodo) => chiama("POST", "/t/regalo/pagato", { id, metodo }),
+    /** Preventivi da rispondere (`richiesto`, `modifica`) e già risposti, col costo di consegna del comune. */
+    preventivi: () => chiama("GET", "/t/preventivi"),
+    /** Risposta con descrizione e prezzo (consegna esclusa). @param {string} id @param {string} risposta @param {number} prezzoCent */
+    rispondiPreventivo: (id, risposta, prezzoCent) => chiama("POST", "/t/preventivo", { id, risposta, prezzoCent }),
+    /** Ordini prenotati per i giorni dopo oggi (regalo pagato, preventivo, spesa fissa), per data e fascia. */
+    prenotati: () => chiama("GET", "/t/prenotati"),
+    // ---- scheda cliente (blocco 5, solo dove si può usare «Vendere»)
+    /** Scheda completa: statistiche, livello, preferiti, spesa fissa, nota del banco, ultimi ordini. @param {string} id */
+    schedaCliente: (id) => chiama("GET", "/t/cliente/scheda?" + new URLSearchParams({ id })),
+    /** Nota del banco sul cliente (0-500 caratteri; vuota la toglie). @param {string} id @param {string} nota */
+    notaCliente: (id, nota) => chiama("POST", "/t/cliente/nota", { id, nota }),
+    /** «Non ordinano da un po'»: al più 30 clienti abituali, dal più lontano. */
+    spariti: () => chiama("GET", "/t/clienti/spariti"),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -733,7 +767,7 @@ const ESITO_TESTO = { pronta: "Pronta", mancante: "Mancante", da_fare: "Non prep
  * importo; poi consegna addebitata, buono della tessera tolto (`scontoCent`, null senza), totale finale e incasso.
  * Importi delle righe più consegna meno buono = totale finale.
  * @param {{ righe: { nome: string; unita: string; prezzoCent: number; qtaMilli: number; pezzi?: number | null; esito: string;
- *   qtaRealeMilli: number | null; sostitutoNome: string | null; sostitutoPrezzoCent: number | null }[];
+ *   qtaRealeMilli: number | null; sostitutoNome: string | null; sostitutoPrezzoCent: number | null; aggiunta?: boolean }[];
  *   costoConsegnaCent: number; scontoBuonoCent?: number; totaleFinaleCent: number | null; stato: string; modalita: string;
  *   incassatoAlle: string | null; incassoMetodo: string | null }} o
  */
@@ -744,6 +778,8 @@ export function dettaglioOrdine(o) {
     reale: r.qtaRealeMilli === null || r.qtaRealeMilli === undefined ? null : quantitaTesto(r.qtaRealeMilli, r.unita),
     esito: r.esito === "sostituita" ? `Sostituita con ${r.sostitutoNome ?? "un altro prodotto"}` : ESITO_TESTO[r.esito] ?? r.esito,
     importoCent: importoRigaCent(r),
+    // riga aggiunta dal cliente a un ordine già inviato (blocco 5)
+    aggiunta: r.aggiunta === true,
   }));
   const finale = typeof o.totaleFinaleCent === "number" ? o.totaleFinaleCent : null;
   // come totaleFinaleCent: la consegna si addebita solo se almeno una riga è stata preparata (totale > 0)
@@ -1386,4 +1422,228 @@ export function quantiCorrezione(t) {
 /** Compleanno salvato: «23 dicembre»; senza, «Non indicato». @param {{ giorno: number; mese: number } | null | undefined} c */
 export function compleannoTesto(c) {
   return c ? `${c.giorno} ${MESI_TESTO[c.mese - 1]}` : "Non indicato";
+}
+
+// ---- «Vendere» al banco: calcoli puri (blocco 5)
+
+/** Il codice sconto come lo scrive il titolare: come normalizzaCodiceSconto di supabase/app/_shared/vendere.ts (parità nei test). @param {unknown} t */
+export function normalizzaCodiceSconto(t) {
+  if (typeof t !== "string") return null;
+  const c = t.replace(/\s+/g, "").toUpperCase();
+  return /^[A-Z0-9]{3,12}$/.test(c) ? c : null;
+}
+
+/** Limiti di rotte_banco.ts (LIMITI_CODICE, MAX_PREZZO_PREVENTIVO, PORZIONE). */
+const LIMITI_CODICE = { valore: 10000, minimo: 100000, usi: 10000 };
+const MAX_PREZZO_PREVENTIVO = 1_000_000;
+const PORZIONE = { min: 20, max: 2000 };
+const MAX_RISPOSTA = 500;
+
+/** Euro scritti a mano in centesimi, da 1 centesimo a `max`; null se non validi. @param {unknown} testo @param {number} max */
+function centFino(testo, max) {
+  const t = String(testo ?? "").replace("€", "").trim().replace(",", ".");
+  if (!/^\d{1,5}(\.\d{1,2})?$/.test(t)) return null;
+  const cent = Math.round(Number(t) * 100);
+  return cent >= 1 && cent <= max ? cent : null;
+}
+
+/** AAAA-MM-GG di un giorno vero. @param {unknown} t */
+const dataVera = (t) => typeof t === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t) && spostaGiorni(t, 0) === t;
+
+/**
+ * Il codice sconto riga per riga: «NATALE · 5 € · spesa minima 25 €» (senza minimo se è 0) e «usato 12 volte su 50 · scade
+ * il 31/12». La data è `scadeIl` del server (ultimo giorno valido), mai `scade`; passato quel giorno, «scaduto il».
+ * @param {{ codice: string; valoreCent: number; minimoCent: number; usi: number; usiMax: number; scadeIl?: string | null }} c
+ * @param {Date} adesso
+ */
+export function testoCodice(c, adesso) {
+  const titolo = [c.codice, euroBuono(c.valoreCent), c.minimoCent > 0 ? `spesa minima ${euroBuono(c.minimoCent)}` : null]
+    .filter(Boolean).join(" · ");
+  const usi = `usato ${c.usi} ${c.usi === 1 ? "volta" : "volte"} su ${c.usiMax}`;
+  if (!dataVera(c.scadeIl)) return { titolo, riga: usi };
+  const scade = /** @type {string} */ (c.scadeIl);
+  return { titolo, riga: `${usi} · ${partiRoma(adesso).data > scade ? "scaduto" : "scade"} il ${giornoMese(scade)}` };
+}
+
+/**
+ * I campi di «Crea codice» nel corpo di POST /t/codici: codice normalizzato, sconto e spesa minima in centesimi (vuota = 0),
+ * `scade` com'è nel campo data (AAAA-MM-GG, da oggi in poi), usi da 1 a 10000. Il server ricontrolla tutto.
+ * @param {{ codice: string; sconto: string; minimo: string; scade: string; usi: string }} f @param {string} oggi AAAA-MM-GG
+ * @returns {{ corpo: { codice: string; valoreCent: number; minimoCent: number; scade: string; usiMax: number } } | { errore: string }}
+ */
+export function corpoCodice(f, oggi) {
+  const codice = normalizzaCodiceSconto(f.codice);
+  if (codice === null) return { errore: "Il codice è da 3 a 12 lettere o cifre, senza accenti." };
+  const valoreCent = centFino(f.sconto, LIMITI_CODICE.valore);
+  if (valoreCent === null) return { errore: "Scriva lo sconto in euro, fino a 100 €." };
+  const m = String(f.minimo ?? "").trim();
+  const minimoCent = m === "" ? 0 : centFino(m, LIMITI_CODICE.minimo);
+  if (minimoCent === null) return { errore: "Scriva la spesa minima in euro, fino a 1000 €, o la lasci vuota." };
+  const scade = String(f.scade ?? "");
+  if (!dataVera(scade) || scade < oggi) return { errore: "Scelga l'ultimo giorno in cui vale, da oggi in poi." };
+  const u = String(f.usi ?? "").trim();
+  const usiMax = /^\d{1,5}$/.test(u) ? Number(u) : 0;
+  if (usiMax < 1 || usiMax > LIMITI_CODICE.usi) return { errore: "Scriva quante volte si può usare, da 1 a 10000." };
+  return { corpo: { codice, valoreCent, minimoCent, scade, usiMax } };
+}
+
+/** «martedì 22» da AAAA-MM-GG. @param {string} data */
+function giornoSettimana(data) {
+  const [a, m, g] = data.split("-").map(Number);
+  return `${GIORNI_SETT[new Date(Date.UTC(a, m - 1, g)).getUTCDay()]} ${g}`;
+}
+
+/**
+ * Il regalo da sbloccare: «Paolo R. regala a Nonna Lucia», «martedì 22 · cassetta da 30 € · con biglietto» e, se c'è,
+ * «da pagare entro le 20 di lunedì 21» (ora di Roma).
+ * @param {{ chiRegala: string; destinatario: string; data: string; riga?: string; biglietto?: string | null; pagaEntro?: string | null }} r
+ */
+export function testoRegalo(r) {
+  const cosa = String(r.riga ?? "").trim();
+  const riga = [
+    dataVera(r.data) ? giornoSettimana(r.data) : null,
+    cosa ? cosa.charAt(0).toLowerCase() + cosa.slice(1) : null,
+    String(r.biglietto ?? "").trim() ? "con biglietto" : null,
+  ].filter(Boolean).join(" · ");
+  let entro = null;
+  if (typeof r.pagaEntro === "string" && !Number.isNaN(Date.parse(r.pagaEntro))) {
+    const t = partiRoma(r.pagaEntro);
+    entro = `da pagare entro le ${Number(t.ora.slice(0, 2))} di ${GIORNI_SETT[t.sett]} ${t.g}`;
+  }
+  return { titolo: `${nomeCorto(r.chiRegala)} regala a ${r.destinatario}`, riga, entro };
+}
+
+/**
+ * Il toast dopo «Pagato: sblocca»: un regalo per oggi va fra gli ordini da preparare, uno per un giorno dopo fra i
+ * prenotati. @param {{ destinatario: string; data?: string }} r @param {string} oggi AAAA-MM-GG di Roma
+ */
+export function testoSbloccato(r, oggi) {
+  const dopo = dataVera(r.data) && String(r.data) > oggi;
+  return `Regalo per ${r.destinatario} sbloccato: ${dopo ? "è fra i prenotati." : "è fra gli ordini da preparare."}`;
+}
+
+const MAX_TESTO_BREVE = 40;
+/** Il testo libero accorciato a una parola intera, con i puntini. @param {unknown} t */
+function breve(t) {
+  const s = String(t ?? "").replace(/\s+/g, " ").trim();
+  if (s.length <= MAX_TESTO_BREVE) return s;
+  const taglio = s.slice(0, MAX_TESTO_BREVE);
+  const spazio = taglio.lastIndexOf(" ");
+  return (spazio > 0 ? taglio.slice(0, spazio) : taglio).replace(/[\s,;.]+$/, "") + "…";
+}
+
+/**
+ * Il preventivo nell'elenco: «Anna C. · Natale, 12 persone» e «centrotavola… · 24/12 · consegna 2,00 €» (o «ritiro in
+ * negozio»). Il testo intero si legge aprendo «Rispondi».
+ * @param {{ cliente?: { nome?: string }; occasione: string; persone: number; data: string; modalita: string; comune?: string | null; costoConsegnaCent?: number; testo?: string }} p
+ */
+export function testoPreventivo(p) {
+  let consegna = "ritiro in negozio";
+  if (p.modalita === "consegna") {
+    const c = p.costoConsegnaCent;
+    consegna = !p.comune ? "consegna" : Number.isInteger(c) && /** @type {number} */ (c) > 0 ? `consegna ${formatoPrezzo(/** @type {number} */ (c))}` : "consegna senza costo";
+  }
+  const riga = [breve(p.testo), dataVera(p.data) ? giornoMese(p.data) : null, consegna].filter(Boolean).join(" · ");
+  return { titolo: `${nomeCorto(p.cliente?.nome)} · ${p.occasione}, ${p.persone} ${p.persone === 1 ? "persona" : "persone"}`, riga };
+}
+
+/** «Invia la risposta» si tocca solo con la descrizione (1-500 caratteri), un prezzo valido e nessun invio in corso. @param {unknown} risposta @param {unknown} prezzo @param {boolean} inCorso */
+export function puoRispondere(risposta, prezzo, inCorso) {
+  const t = typeof risposta === "string" ? risposta : "";
+  return !inCorso && t.trim().length > 0 && t.length <= MAX_RISPOSTA && centFino(prezzo, MAX_PREZZO_PREVENTIVO) !== null;
+}
+
+/** Il prezzo del preventivo in centesimi (fino a 10.000 €), o null. @param {unknown} prezzo */
+export const centPreventivo = (prezzo) => centFino(prezzo, MAX_PREZZO_PREVENTIVO);
+
+/**
+ * I campi di un kit, formato convenienza o cassetta nel corpo di POST /t/kit (la foto si aggiunge a parte). Nuovo: nome e
+ * prezzo obbligatori. Esistente: `id` e `tipo` del kit; il prezzo vuoto non si manda (un kit arrivato dall'altro negozio
+ * resta senza, spento).
+ * @param {{ tipo: string; nome: string; descrizione: string; prezzo: string }} f
+ * @param {{ id: string; tipo: string; prezzoCent: number | null } | null} gia
+ * @returns {{ corpo: Record<string, unknown> } | { errore: string }}
+ */
+export function corpoKit(f, gia) {
+  const nome = String(f.nome ?? "").trim();
+  if (nome.length < 2 || nome.length > 60) return { errore: "Scriva il nome, da 2 a 60 caratteri." };
+  const descrizione = String(f.descrizione ?? "").trim();
+  if (descrizione.length > 300) return { errore: "La descrizione sta in 300 caratteri." };
+  const p = String(f.prezzo ?? "").trim();
+  const prezzoCent = p === "" ? null : centDaTesto(p);
+  if (p !== "" && prezzoCent === null) return { errore: "Scriva il prezzo in euro, per esempio 9,00." };
+  if (prezzoCent === null && (!gia || gia.prezzoCent !== null)) return { errore: "Scriva il prezzo in euro, per esempio 9,00." };
+  /** @type {Record<string, unknown>} */
+  const corpo = gia ? { id: gia.id, tipo: gia.tipo, nome, descrizione } : { tipo: f.tipo, nome, descrizione };
+  if (prezzoCent !== null) corpo.prezzoCent = prezzoCent;
+  return { corpo };
+}
+
+/**
+ * «Porzione per persona (g)»: vuota = quella della categoria (null); da 20 a 2000 g, anche con la «g» in fondo; altro non
+ * vale (undefined).
+ * @param {unknown} testo @returns {number | null | undefined}
+ */
+export function porzioneDaTesto(testo) {
+  // «250 g» e «250g» valgono come 250
+  const t = String(testo ?? "").trim().replace(/(\d)\s*g$/i, "$1");
+  if (t === "") return null;
+  if (!/^\d{1,4}$/.test(t)) return undefined;
+  const g = Number(t);
+  return g >= PORZIONE.min && g <= PORZIONE.max ? g : undefined;
+}
+
+// ---- scheda cliente, «Non ordinano da un po'», prenotati: calcoli puri (blocco 5)
+
+/** Come rotte_banco.ts (`notaCliente`): la nota del banco sta in 500 caratteri. */
+export const MAX_NOTA_BANCO = 500;
+
+/** «ordina ogni 7 giorni»; con meno di due ordini (giorni null) «primo ordine». @param {number | null | undefined} giorni */
+export function testoOgni(giorni) {
+  if (typeof giorni !== "number") return "primo ordine";
+  return giorni <= 1 ? "ordina ogni giorno" : `ordina ogni ${giorni} giorni`;
+}
+
+/** «non ordina da 22 giorni (di solito ogni 7)». @param {{ giorni: number; ogniGiorni: number | null }} c */
+export function testoSparito(c) {
+  const base = `non ordina da ${c.giorni} giorni`;
+  if (typeof c.ogniGiorni !== "number") return base;
+  return `${base} (di solito ogni ${c.ogniGiorni <= 1 ? "giorno" : c.ogniGiorni})`;
+}
+
+/**
+ * La nota del banco da salvare all'uscita dal campo: null se è uguale a quella salvata (niente invio), un errore se supera
+ * i 500 caratteri (non parte), altrimenti la nota da mandare (vuota = la toglie). Spazi in testa e in coda non contano.
+ * @param {unknown} testo @param {string} salvata
+ * @returns {{ nota: string } | { errore: string } | null}
+ */
+export function notaDaSalvare(testo, salvata) {
+  if (typeof testo !== "string") return null;
+  const nota = testo.trim();
+  if (nota === String(salvata ?? "").trim()) return null;
+  if (nota.length > MAX_NOTA_BANCO) return { errore: `La nota sta in ${MAX_NOTA_BANCO} caratteri: ne tolga ${nota.length - MAX_NOTA_BANCO}.` };
+  return { nota };
+}
+
+const GIORNI_ISO = ["Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica"];
+/**
+ * La spesa fissa in breve: «Giovedì, ogni settimana · consegna», «ogni due settimane», «ritiro in negozio», «sospesa» se
+ * spenta; null senza spesa fissa. `giorno` è ISO (1 lunedì … 7 domenica).
+ * @param {{ giorno: number; ogni: number; modalita: string; attiva: boolean } | null | undefined} s
+ */
+export function testoSpesaFissa(s) {
+  if (!s) return null;
+  return [
+    `${GIORNI_ISO[s.giorno - 1] ?? "Ogni"}, ${s.ogni === 2 ? "ogni due settimane" : "ogni settimana"}`,
+    s.modalita === "ritiro" ? "ritiro in negozio" : "consegna",
+    s.attiva ? null : "sospesa",
+  ].filter(Boolean).join(" · ");
+}
+
+/** Perché l'ordine è prenotato: «Regalo», «Preventivo» o «Spesa fissa». @param {{ regalo?: unknown; preventivoId?: string | null; spesaFissaId?: string | null }} o */
+export function testoPrenotato(o) {
+  if (o.regalo) return "Regalo";
+  if (o.preventivoId) return "Preventivo";
+  if (o.spesaFissaId) return "Spesa fissa";
+  return "Prenotato";
 }

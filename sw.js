@@ -7,8 +7,11 @@
 // prendono subito il service worker nuovo). banco-v2: scheda Tessera (16/12/2026). banco-v3: omaggio e buono a chi prepara,
 // motivi dello scontrino (ondata finale). banco-v4: scheda Tessera solo dove la Tessera è accesa (Task 19).
 // banco-v5: scontrini in attesa del controllo automatico a parte, fuori dal numero arancione (17/12/2026).
+// banco-v6: scheda «Vendere» (regali, preventivi, codici sconto, kit) e, in «Prodotti», «Glielo prepariamo noi» e la
+// porzione per persona (19/12/2026); nella stessa versione, non ancora pubblicata, scheda cliente con la nota del banco,
+// «Non ordinano da un po'», «Prenotati» in Ordini e la scritta «aggiunta» sulle righe aggiunte (Task 23).
 // deno-lint-ignore no-unused-vars
-const VERSIONE = "banco-v5";
+const VERSIONE = "banco-v6";
 const ICONA = "img/icona-192.png";
 const TITOLO_RIPIEGO = "Nuovo ordine";
 

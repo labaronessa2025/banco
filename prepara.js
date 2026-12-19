@@ -377,6 +377,19 @@ function chiestoTesto(r) {
   return `${parola} ${quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi)}`;
 }
 
+/**
+ * La riga sotto il nome di un prodotto da preparare (dipendente e titolare): «aggiunta» se il cliente l'ha aggiunta a un
+ * ordine già inviato (blocco 5), la quantità chiesta, la nota della riga e se accetta un sostituto.
+ * @param {{ pezzi?: number | null; qtaMilli: number; unita: string; nota?: string | null; accettaSostituzione: boolean; aggiunta?: boolean }} r
+ */
+export function dettagliRiga(r) {
+  const dettagli = r.aggiunta === true ? ["aggiunta"] : [];
+  dettagli.push(r.pezzi ? "si pesa: scriva il peso vero in kg" : chiestoTesto(r));
+  if (r.nota) dettagli.push(r.nota);
+  dettagli.push(r.accettaSostituzione ? "accetta un sostituto" : "nessun sostituto");
+  return dettagli;
+}
+
 /** Valore iniziale del campo: la quantità chiesta, scritta all'italiana. */
 const testoQta = (milli) => String(milli / 1000).replace(".", ",");
 
@@ -430,14 +443,12 @@ export function apriPreparazione(ctx, ordine, azioni) {
     if (r.esito === "pronta" || r.esito === "sostituita") cls += " ok";
     if (r.esito === "mancante") cls += " manca";
     if (aperta) cls += " ora";
+    if (r.aggiunta === true) cls += " aggiunta";
     // riga a pezzi pagata al kg: «Ananas — 2 pezzi (circa 4,4 kg)», e si pesa in kg
     const nome = r.pezzi ? `${r.nome} — ${quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi)}` : r.nome;
     const titolo = r.esito === "mancante" ? `${nome}: manca`
       : r.esito === "sostituita" ? `${nome} → ${r.sostitutoNome ?? "sostituto"}`
       : nome;
-    const dettagli = [r.pezzi ? "si pesa: scriva il peso vero in kg" : chiestoTesto(r)];
-    if (r.nota) dettagli.push(r.nota);
-    dettagli.push(r.accettaSostituzione ? "accetta un sostituto" : "nessun sostituto");
     let peso;
     if (r.esito === "pronta") peso = r.qtaRealeMilli != null ? quantitaTesto(r.qtaRealeMilli, r.unita) : "fatto";
     else if (r.esito === "sostituita") peso = pesoSostituto(r);
@@ -446,7 +457,7 @@ export function apriPreparazione(ctx, ordine, azioni) {
     return h("article", { class: cls },
       h("button", { class: "fila", "aria-expanded": aperta ? "true" : "false", onclick: () => apri(r.id) },
         h("span", { class: "sp", "aria-hidden": "true" }, r.esito === "mancante" ? "!" : "✓"),
-        h("span", { class: "nome" }, h("strong", {}, titolo), h("span", {}, dettagli.join(" · "))),
+        h("span", { class: "nome" }, h("strong", {}, titolo), h("span", {}, dettagliRiga(r).join(" · "))),
         h("span", { class: "peso" }, peso),
       ),
       aperta ? lavora(r) : null,

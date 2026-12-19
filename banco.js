@@ -15,6 +15,9 @@
 // Tessera (16/12/2026): scheda «Tessera» (titolare; supervisore solo dentro Galatina) con gli scontrini da controllare
 // (foto, dati letti, motivo, «Approva» con i dati correggibili, «Rifiuta» con il motivo), «Usa un buono» e la tessera di
 // un cliente (timbri in più o in meno con il motivo, buoni da annullare, compleanno). In «Oggi» il numero arancione.
+// Vendere (19/12/2026): scheda «Vendere» (titolare; supervisore solo dentro Galatina) con i regali da sbloccare («Pagato:
+// sblocca», contanti o POS), i preventivi da rispondere, i codici sconto e kit, formati convenienza e cassette; il numero
+// arancione conta regali e preventivi da fare. In «Prodotti» «Glielo prepariamo noi» e «Porzione per persona (g)».
 import {
   altroPrezzoTesto,
   BASE_PRODUZIONE,
@@ -106,6 +109,22 @@ import {
   quantiCorrezione,
   timbriStimati,
   unaPerChiave,
+  centPreventivo,
+  corpoCodice,
+  corpoKit,
+  porzioneDaTesto,
+  puoRispondere,
+  testoCodice,
+  testoPreventivo,
+  testoRegalo,
+  testoSbloccato,
+  MAX_NOTA_BANCO,
+  notaDaSalvare,
+  quantitaRigaTesto,
+  testoOgni,
+  testoPrenotato,
+  testoSparito,
+  testoSpesaFissa,
 } from "./api.js";
 import {
   apriPreparazione,
@@ -223,6 +242,8 @@ let ruolo = "nessuno";
 let negozioId = null;
 /** La scheda Tessera c'è: Tessera accesa nel negozio (Task 19) e negozio di chi guarda (il supervisore solo a Galatina). */
 const tesseraQui = () => puoUsareTessera(ruolo, negozioId, tesseraDelNegozio(chi, negozioId));
+/** «Vendere» è del titolare; il supervisore solo dentro Galatina (come il server). */
+const vendereQui = () => !altroNegozio(ruolo, negozioId);
 const nomeDi = (id) => nomeBreve((chi?.negozi ?? []).find((n) => n.id === id)?.nome ?? chi?.negozio?.nome ?? "");
 
 // ------------------------------------------------------------------ pagine di sbarramento
@@ -441,7 +462,12 @@ function statoIniziale() {
     mod: null, // { id, testo } prezzo in modifica
     pausaTesto: null,
     chiusureTesto: null, // date di chiusura in modifica (testo del campo)
-    cli: { q: "", elenco: null, scelto: null, codice: null, errore: null, ordini: null, erroreOrdini: null },
+    cli: {
+      q: "", elenco: null, scelto: null, codice: null, errore: null, ordini: null, erroreOrdini: null,
+      // blocco 5, solo dove si può usare «Vendere»: scheda del cliente scelto, sua nota, «Non ordinano da un po'»
+      scheda: null, erroreScheda: null, nota: null, spariti: null, erroreSpariti: null,
+    },
+    pren: { ordini: null, errore: null }, // «Prenotati» in Ordini (GET /t/prenotati)
     // «Fatti» di un giorno passato: giorno null = oggi (allora valgono gli ordini del giro dei 30 secondi)
     storico: { giorno: null, ordini: null, errore: null },
     aperto: null, // id dell'ordine chiuso di cui si guarda il dettaglio (Fatti o scheda del cliente)
@@ -455,6 +481,7 @@ function statoIniziale() {
     prodottiTutti: null,
     neg: statoNegozio(),
     tes: statoTessera(),
+    ven: statoVendere(),
   };
 }
 const T = statoIniziale();
@@ -542,7 +569,9 @@ function disegna() {
   main.className = "";
   // la scheda Tessera non c'è dove la Tessera è spenta (Task 19): si torna a Oggi
   if (T.tab === "tessera" && !tesseraQui()) T.tab = "oggi";
-  const viste = { oggi, ordini, prodotti, clienti, negozio, tessera };
+  if (T.tab === "vendere" && !vendereQui()) T.tab = "oggi";
+  if (T.seg === "pren" && !vendereQui()) T.seg = "prep";
+  const viste = { oggi, ordini, prodotti, vendere, clienti, negozio, tessera };
   main.replaceChildren(...viste[T.tab]().filter(Boolean)); // un null diventerebbe la scritta «null»
   basso.replaceChildren(barra());
   disegnaBarraNegozi();
@@ -554,6 +583,7 @@ const ICONE = {
   prodotti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M5 19c0-8 6-14 15-14 0 9-6 15-14 15"/><path d="M5 19l8-8"/></svg>',
   clienti: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>',
   tessera: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="13" rx="3"/><path d="M3 10h18"/><path d="M7 15h4"/></svg>',
+  vendere: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v8H4v-8"/><path d="M2 7h20v5H2z"/><path d="M12 20V7"/><path d="M12 7c-1.5-3-5-3.5-5-1s3 1 5 1c2 0 5 1.5 5-1s-3.5-2-5 1"/></svg>',
   negozio: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10v10h16V10"/><path d="M3 10l2-6h14l2 6c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3c0 1.7-1.3 3-3 3s-3-1.3-3-3z"/><path d="M10 20v-5h4v5"/></svg>',
 };
 
@@ -563,7 +593,7 @@ function barra() {
     h("button", { class: T.tab === id ? "on" : "", "aria-current": T.tab === id ? "page" : null, onclick: () => cambiaTab(id) },
       h("i", {}, icona(ICONE[id])), nome, badge ? h("em", {}, String(badge)) : null);
   return h("nav", { class: "tab", "aria-label": "Sezioni" },
-    voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), voce("clienti", "Clienti"),
+    voce("oggi", "Oggi", T.oggi?.proposte), voce("ordini", "Ordini", daFare), voce("prodotti", "Prodotti"), vendereQui() ? voce("vendere", "Vendere", daFareVendere()) : null, voce("clienti", "Clienti"),
     puoScrivereContenuti(ruolo, negozioId) ? voce("negozio", "Negozio", T.neg.dati?.richiesteNuove) : null,
     tesseraQui() ? voce("tessera", "Tessera", T.oggi?.scontriniDaControllare) : null);
 }
@@ -586,8 +616,15 @@ async function cambiaTab(id) {
     T.avviso.conferma = false;
     await Promise.all([caricaOggi(), caricaOrdini(), caricaAvviso()]);
   }
-  if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico()]);
+  if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico(), caricaPrenotati()]);
+  if (id === "clienti") await Promise.all([caricaSpariti(), T.cli.scelto ? caricaScheda(T.cli.scelto) : null]);
   if (id === "prodotti" && !T.prodotti) await caricaProdotti();
+  if (id === "vendere") {
+    T.ven.paga = null;
+    T.ven.risponde = null;
+    T.ven.kitAperto = null;
+    await caricaVendere();
+  }
   if (id === "tessera") {
     T.tes.foto = null;
     await caricaScontrini();
@@ -857,21 +894,33 @@ function ordini() {
   const giorno = T.storico.giorno ?? oggiData;
   const passato = giorno !== oggiData;
   const fatti = () => chiusiDelGiorno(passato ? T.storico.ordini ?? [] : T.ordini, giorno, oggiData);
-  const conta = (id) => id === "fatti" ? fatti().length : T.ordini.filter((o) => SEGMENTI[id].includes(o.stato)).length;
+  const conta = (id) => {
+    if (id === "fatti") return fatti().length;
+    if (id === "pren") return T.pren.ordini?.length ?? T.oggi?.prenotati ?? 0;
+    return T.ordini.filter((o) => SEGMENTI[id].includes(o.stato)).length;
+  };
   const seg = (id, nome) =>
-    h("button", { class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false", onclick: () => { T.seg = id; T.conferma = null; T.verifica = null; T.aperto = null; T.evidenzia = null; disegna(); } },
-      `${nome} · ${conta(id)}`);
-  const elenco = T.seg === "fatti" ? fatti() : T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
+    h("button", {
+      class: T.seg === id ? "on" : "", "aria-pressed": T.seg === id ? "true" : "false",
+      onclick: () => {
+        T.seg = id; T.conferma = null; T.verifica = null; T.aperto = null; T.evidenzia = null;
+        disegna();
+        if (id === "pren") caricaPrenotati().then(ridisegnaOrdini);
+      },
+    }, `${nome} · ${conta(id)}`);
+  const elenco = T.seg === "pren" ? [] : T.seg === "fatti" ? fatti() : T.ordini.filter((o) => SEGMENTI[T.seg].includes(o.stato));
   const vuoto = { prep: "Nessun ordine da preparare.", giro: "Nessun ordine pronto o in giro.", fatti: "Nessun ordine chiuso oggi." };
   let corpo;
-  if (T.seg === "fatti" && passato && T.storico.errore) corpo = h("p", { class: "errore-box" }, T.storico.errore);
+  if (T.seg === "pren") corpo = elencoPrenotati();
+  else if (T.seg === "fatti" && passato && T.storico.errore) corpo = h("p", { class: "errore-box" }, T.storico.errore);
   else if (T.seg === "fatti" && passato && !T.storico.ordini) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
   else if (elenco.length) corpo = elenco.map(schedaOrdine);
   else if (T.seg === "fatti" && passato) corpo = h("p", { class: "vuoto-msg" }, `Nessun ordine chiuso ${giornoTesto(giorno)}.`);
   else corpo = h("p", { class: "vuoto-msg" }, `${vuoto[T.seg]} L'elenco si aggiorna da solo.`);
   return [
     testa("Ordini", () => cambiaTab("oggi")),
-    h("div", { class: "seg", role: "group", "aria-label": "Gruppi di ordini" }, seg("prep", "Da preparare"), seg("giro", "Giro"), seg("fatti", "Fatti")),
+    h("div", { class: vendereQui() ? "seg largo" : "seg", role: "group", "aria-label": "Gruppi di ordini" },
+      seg("prep", "Da preparare"), seg("giro", "Giro"), seg("fatti", "Fatti"), vendereQui() ? seg("pren", "Prenotati") : null),
     h("section", { class: "foglio" },
       h("div", { class: "dentro" },
         T.seg === "fatti" ? sceltaGiorno(giorno, oggiData) : null,
@@ -921,6 +970,72 @@ async function caricaStorico() {
   if (T.tab === "ordini" && !T.prep && !occupato(main)) disegna();
 }
 
+// ---- «Prenotati»: ordini per i giorni dopo oggi (regalo pagato, preventivo, spesa fissa), solo dove c'è «Vendere»
+async function caricaPrenotati() {
+  if (!vendereQui()) return;
+  const r = await api.prenotati();
+  if (r.ok) {
+    T.pren = { ordini: r.dati.ordini, errore: null };
+    if (T.oggi) T.oggi.prenotati = r.dati.ordini.length;
+  } else {
+    T.pren = { ordini: T.pren.ordini, errore: r.errore };
+  }
+}
+function ridisegnaOrdini() {
+  if (T.tab === "ordini" && !T.prep && !occupato(main)) disegna();
+}
+
+function elencoPrenotati() {
+  const P = T.pren;
+  if (!P.ordini && P.errore) {
+    return [
+      h("p", { class: "errore-box" }, P.errore),
+      h("div", { class: "az" }, h("button", { class: "pill chiara", onclick: () => { T.pren.errore = null; disegna(); caricaPrenotati().then(ridisegnaOrdini); } }, "Riprovi")),
+    ];
+  }
+  if (!P.ordini) return h("p", { class: "vuoto-msg" }, "Un momento...");
+  if (P.ordini.length === 0) return h("p", { class: "vuoto-msg" }, "Nessun ordine prenotato per i prossimi giorni: regali pagati, preventivi accettati e spese fisse confermate arrivano qui.");
+  return P.ordini.map(schedaPrenotato);
+}
+
+/** Un ordine prenotato: giorno e fascia, perché è prenotato, prodotti; arriva fra quelli da preparare nel suo giorno. */
+function schedaPrenotato(o) {
+  const aperto = T.aperto === o.id;
+  const finale = typeof o.totaleFinaleCent === "number";
+  const info = [`${giornoTesto(o.data)}, ${o.fascia}`, `n. ${o.numero}`];
+  if (o.modalita === "consegna" && (o.indirizzo || o.comune)) info.push([o.indirizzo, o.comune].filter(Boolean).join(", "));
+  const tel = soloCifre(o.telefono);
+  return h("article", { class: "ord pren" },
+    h("div", { class: "su" },
+      riquadroOra(o),
+      h("div", { class: "chi" }, h("strong", {}, o.nome), h("span", {}, modalitaTesto(o))),
+      h("div", { class: "tot" }, formatoPrezzo(finale ? o.totaleFinaleCent : o.totaleStimatoCent), h("small", {}, finale ? "finale" : "stimato")),
+    ),
+    h("p", { class: "info" }, info.join(" · ")),
+    o.note ? h("p", { class: "nota a-capo" }, o.note) : null,
+    h("span", { class: "stato-et giallo" }, testoPrenotato(o)),
+    o.incassatoAlle ? h("span", { class: "stato-et", style: "margin-left:6px" }, `Pagato ${o.incassoMetodo === "pos" ? "con POS" : "in contanti"}`) : null,
+    h("div", { class: "az" },
+      h("button", { class: "pill chiara", "aria-expanded": aperto ? "true" : "false", onclick: () => { T.aperto = aperto ? null : o.id; disegna(); } },
+        aperto ? "Chiuda i prodotti" : "Prodotti"),
+      tel ? h("a", { class: "pill chiara", href: `https://wa.me/${tel}`, target: "_blank", rel: "noopener noreferrer" }, "WhatsApp") : null,
+    ),
+    aperto
+      ? h("div", { class: "dett", role: "region", "aria-label": `Prodotti dell'ordine n. ${o.numero}` },
+        h("ul", {},
+          o.righe.map((r) =>
+            h("li", {},
+              h("div", { class: "r1" }, h("strong", {}, r.nome)),
+              h("span", {}, quantitaRigaTesto(r.qtaMilli, r.unita, r.pezzi)),
+              r.nota ? h("span", { class: "a-capo" }, r.nota) : null,
+            )
+          ),
+        ),
+      )
+      : null,
+  );
+}
+
 /** Etichetta «numero da verificare» (ordini e clienti provvisori); null se il profilo è vero. */
 function etichettaDaVerificare(x) {
   const t = numeroDaVerificareTesto(x);
@@ -949,6 +1064,7 @@ function dettaglio(o) {
       det.righe.map((r) =>
         h("li", { class: r.esito === "Mancante" || r.esito === "Non preparata" ? "manca" : "" },
           h("div", { class: "r1" }, h("strong", {}, r.nome), h("b", {}, soldi(r.importoCent))),
+          r.aggiunta ? h("em", { class: "aggiunta" }, "aggiunta") : null,
           h("span", {}, [`chiesto ${r.chiesto}`, r.reale ? `vero ${r.reale}` : null].filter(Boolean).join(" · ")),
           h("em", {}, r.esito),
         )
@@ -1209,6 +1325,7 @@ function rigaProdotto(p) {
             testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
             peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
             prov: p.provenienza ?? "",
+            porz: p.porzioneG ? String(p.porzioneG) : "",
             ...statoOfferta(p),
           };
           ridisegnaProdotti(p.id);
@@ -1296,6 +1413,7 @@ function modificaPrezzo(p) {
     // solo i prodotti al kg si possono ordinare a pezzi (pagandoli al kg)
     p.unita === "kg" ? modificaPesoMedio(p) : null,
     modificaProvenienza(p),
+    vendereQui() ? modificaVendere(p) : null,
   );
 }
 
@@ -1538,6 +1656,471 @@ async function salvaProdotto(p, campi, fatto) {
   disegna();
 }
 
+// ------------------------------------------------------------------ Vendere
+const CATEGORIA_LABORATORIO = "Laboratorio (pronti)"; // come rotte_banco.ts
+const TIPI_KIT = { kit: "Kit", convenienza: "Formato convenienza", cassetta: "Cassetta" };
+const DA_RISPONDERE = ["richiesto", "modifica"];
+// funzione dichiarata (non const): statoIniziale la chiama prima che il modulo arrivi qui
+function formaKitVuota(tipo = "kit") {
+  return { tipo, nome: "", descrizione: "", prezzo: "", foto: null, anteprima: null, errore: null };
+}
+
+function statoVendere() {
+  return {
+    regali: null, // GET /t/regali
+    preventivi: null, // GET /t/preventivi (da rispondere e risposti)
+    codici: null, // GET /t/codici
+    kit: null, // GET /t/kit
+    errore: null,
+    paga: null, // id del regalo con la scelta contanti/POS aperta
+    risponde: null, // id del preventivo con la risposta aperta
+    bozze: {}, // id del preventivo → { risposta, prezzo }: la bozza resta se si apre un altro preventivo
+    codice: { codice: "", sconto: "", minimo: "", scade: "", usi: "" }, // «Crea codice»
+    erroreCodice: null,
+    kitAperto: null, // "nuovo" o l'id del kit in modifica
+    forma: formaKitVuota(),
+  };
+}
+
+/** Il numero arancione di «Vendere»: regali da sbloccare più preventivi da rispondere (da /t/oggi o dagli elenchi letti). */
+const daFareVendere = () => (T.oggi?.regaliDaSbloccare ?? 0) + (T.oggi?.preventiviDaFare ?? 0);
+/** Gli elenchi appena letti (o cambiati) sono più freschi del conteggio di /t/oggi. */
+function contaVendere() {
+  const V = T.ven;
+  if (!T.oggi) return;
+  if (V.regali) T.oggi.regaliDaSbloccare = V.regali.length;
+  if (V.preventivi) T.oggi.preventiviDaFare = V.preventivi.filter((p) => DA_RISPONDERE.includes(p.stato)).length;
+}
+
+async function caricaRegali() {
+  const r = await api.regali();
+  if (r.ok) T.ven.regali = r.dati.regali;
+  else T.ven.errore = r.errore;
+  contaVendere();
+}
+async function caricaPreventivi() {
+  const r = await api.preventivi();
+  if (r.ok) T.ven.preventivi = r.dati.preventivi;
+  else T.ven.errore = r.errore;
+  contaVendere();
+}
+async function caricaVendere() {
+  const V = T.ven;
+  V.errore = null;
+  const [c, k] = await Promise.all([api.codici(), api.kit(), caricaRegali(), caricaPreventivi()]);
+  if (c.ok) V.codici = c.dati.codici;
+  else V.errore = c.errore;
+  if (k.ok) V.kit = k.dati.prodotti;
+  else V.errore = k.errore;
+}
+
+/** Una richiesta per volta per regalo, preventivo, codice o kit: il secondo tocco non parte (e il tasto è spento). */
+const inCorsoVendere = (chiave) => inVolo.occupata(chiave);
+async function azioneVendere(chiave, chiamata, fatto) {
+  if (inCorsoVendere(chiave)) return;
+  const p = inVolo(chiave, chiamata);
+  disegna();
+  const r = await p;
+  await fatto(r);
+  if (T.tab === "vendere" && !occupato(main)) disegna();
+}
+
+async function riprovaVendere() {
+  T.ven.errore = null;
+  disegna();
+  await caricaVendere();
+  if (T.tab === "vendere" && !occupato(main)) disegna();
+}
+
+function vendere() {
+  return [
+    testa("Vendere", () => cambiaTab("oggi")),
+    h("section", { class: "foglio" },
+      h("div", { class: "dentro tes ven" },
+        panRegali(), panPreventivi(), panCodici(), panKit()),
+    ),
+  ];
+}
+
+/** Il corpo di un riquadro: «Un momento...» (o l'errore con «Riprovi»), l'elenco vuoto o le schede. */
+function elencoVendere(v, vuoto, scheda) {
+  if (!v && T.ven.errore) {
+    return [
+      h("p", { class: "errore-box" }, T.ven.errore),
+      h("div", { class: "az" }, h("button", { class: "cor", onclick: () => riprovaVendere() }, "Riprovi")),
+    ];
+  }
+  if (!v) return h("p", { class: "vuoto-msg" }, "Un momento...");
+  if (v.length === 0) return h("p", { class: "vuoto-msg" }, vuoto);
+  return v.map(scheda);
+}
+const titoloPan = (testo, n) => h("h3", {}, testo, n > 0 ? h("span", { class: "conta" }, String(n)) : null);
+
+// ---- regali da sbloccare
+function panRegali() {
+  const v = T.ven.regali;
+  return h("div", { class: "pan", role: "region", "aria-label": "Regali da sbloccare" },
+    titoloPan("Regali da sbloccare", v?.length ?? 0),
+    elencoVendere(v, "Nessun regalo da sbloccare.", schedaRegalo),
+    h("p", { class: "spiega" }, "Il regalo si paga in negozio: solo dopo «Pagato: sblocca» va fra gli ordini da preparare."),
+  );
+}
+
+function schedaRegalo(r) {
+  const V = T.ven;
+  const t = testoRegalo(r);
+  const occ = inCorsoVendere("regalo:" + r.id);
+  const metodo = (m, testo) => h("button", { class: "si", disabled: occ, onclick: () => sblocca(r, m) }, testo);
+  return h("article", { class: "vr" },
+    h("div", { class: "dati" },
+      h("p", {}, h("b", {}, t.titolo)),
+      h("p", { class: "sotto" }, t.riga),
+      h("p", { class: "sotto" }, `Da incassare ${formatoPrezzo(r.totaleCent)}${t.entro ? ` · ${t.entro}` : ""}`),
+      V.paga === r.id
+        ? h("div", { class: "az" },
+          h("span", { class: "aiuto" }, "Come ha pagato?"),
+          metodo("contanti", "Contanti"), metodo("pos", "POS"),
+          h("button", { class: "cor", disabled: occ, onclick: () => { V.paga = null; disegna(); } }, "Annulli"))
+        : h("div", { class: "az" },
+          h("button", { class: "si", disabled: occ, onclick: () => { V.paga = r.id; disegna(); } }, "Pagato: sblocca")),
+    ),
+  );
+}
+
+function sblocca(r, metodo) {
+  const V = T.ven;
+  azioneVendere("regalo:" + r.id, () => api.regaloPagato(r.id, metodo), async (x) => {
+    V.paga = null;
+    if (x.ok) {
+      V.regali = (V.regali ?? []).filter((g) => g.id !== r.id);
+      contaVendere();
+      // per oggi fra gli ordini da preparare, per un giorno dopo fra i prenotati
+      toast(testoSbloccato(r, T.oggi?.data ?? oggiRoma()), "ok");
+      // i prenotati prima: l'elenco degli ordini, riletto dopo, ridisegna con entrambi
+      await caricaPrenotati();
+      await caricaOrdini();
+    } else {
+      toast(x.errore);
+      if (x.stato === 404 || x.stato === 409) await caricaRegali();
+    }
+  });
+}
+
+// ---- preventivi da fare
+function panPreventivi() {
+  const v = T.ven.preventivi;
+  const daFare = v ? v.filter((p) => DA_RISPONDERE.includes(p.stato)) : null;
+  const risposti = v ? v.filter((p) => p.stato === "risposto") : [];
+  return h("div", { class: "pan", role: "region", "aria-label": "Preventivi da fare" },
+    titoloPan("Preventivi da fare", daFare?.length ?? 0),
+    elencoVendere(daFare, "Nessun preventivo da fare.", schedaPreventivo),
+    risposti.length === 0 ? null : h("details", { class: "in-attesa" },
+      h("summary", {}, `Risposti, in attesa del cliente (${risposti.length})`),
+      risposti.map(schedaPreventivo)),
+  );
+}
+
+function schedaPreventivo(p) {
+  const V = T.ven;
+  const t = testoPreventivo(p);
+  const occ = inCorsoVendere("preventivo:" + p.id);
+  const aperto = V.risponde === p.id;
+  const daFare = DA_RISPONDERE.includes(p.stato);
+  return h("article", { class: "vr" },
+    h("div", { class: "dati" },
+      h("p", {}, h("b", {}, t.titolo)),
+      h("p", { class: "sotto" }, t.riga),
+      p.stato === "modifica" ? h("p", { class: "chips" }, h("span", { class: "mot" }, "Chiede una modifica")) : null,
+      p.stato === "risposto" && p.prezzoCent !== null ? h("p", { class: "sotto" }, `Risposto: ${formatoPrezzo(p.prezzoCent)}`) : null,
+      aperto ? formaRisposta(p, occ) : null,
+      daFare && !aperto
+        ? h("div", { class: "az" },
+          h("button", { class: "si", onclick: () => { V.risponde = p.id; V.bozze[p.id] ??= { risposta: "", prezzo: "" }; disegna(); } }, "Rispondi"))
+        : null,
+    ),
+  );
+}
+
+/** Descrizione e prezzo: il testo intero del cliente (con la modifica chiesta in coda) e la risposta di prima, se c'è. */
+function formaRisposta(p, occ) {
+  const V = T.ven;
+  const B = (V.bozze[p.id] ??= { risposta: "", prezzo: "" });
+  const invia = h("button", { class: "si", disabled: !puoRispondere(B.risposta, B.prezzo, occ), onclick: () => rispondi(p) }, "Invia la risposta");
+  const perche = h("p", { class: "aiuto", "aria-live": "polite" });
+  const aggiorna = () => {
+    invia.disabled = !puoRispondere(B.risposta, B.prezzo, inCorsoVendere("preventivo:" + p.id));
+    // perché «Invia la risposta» è spento: prima la descrizione, poi il prezzo
+    let motivo = "";
+    if (B.risposta.trim() === "") motivo = "Scriva cosa prepara.";
+    else if (B.risposta.length > 500) motivo = "La descrizione sta in 500 caratteri.";
+    else if (centPreventivo(B.prezzo) === null) motivo = B.prezzo.trim() === "" ? "Scriva il prezzo in euro." : "Prezzo non valido: in euro, fino a 10000, per esempio 120 o 85,50 (senza punto delle migliaia).";
+    perche.textContent = motivo;
+  };
+  aggiorna();
+  const consegna = p.modalita === "consegna" && p.costoConsegnaCent > 0
+    ? `La consegna a ${p.comune} (${formatoPrezzo(p.costoConsegnaCent)}) si aggiunge al prezzo.`
+    : null;
+  return h("div", { class: "correggi" },
+    p.testo ? h("p", { class: "testo-intero" }, p.testo) : null,
+    p.risposta ? h("p", { class: "aiuto a-capo" }, `Risposta di prima: ${p.risposta}${p.prezzoCent !== null ? ` · ${formatoPrezzo(p.prezzoCent)}` : ""}`) : null,
+    h("label", { class: "campo-t" }, "Cosa prepara (lo legge il cliente)",
+      h("textarea", {
+        rows: "3", maxlength: "500", placeholder: "Per esempio: centrotavola di frutta, due insalate, macedonia per 12",
+        oninput: (e) => { B.risposta = e.target.value; aggiorna(); },
+      }, B.risposta)),
+    h("label", { class: "campo-t corto" }, "Prezzo (euro)",
+      h("input", {
+        type: "text", inputmode: "decimal", autocomplete: "off", value: B.prezzo, placeholder: "120",
+        oninput: (e) => { B.prezzo = e.target.value; aggiorna(); },
+      })),
+    perche,
+    consegna ? h("p", { class: "aiuto" }, consegna) : null,
+    h("div", { class: "az" }, invia,
+      h("button", { class: "cor", disabled: occ, onclick: () => { V.risponde = null; disegna(); } }, "Annulli")),
+  );
+}
+
+function rispondi(p) {
+  const V = T.ven;
+  const B = V.bozze[p.id] ?? { risposta: "", prezzo: "" };
+  const prezzoCent = centPreventivo(B.prezzo);
+  if (!puoRispondere(B.risposta, B.prezzo, inCorsoVendere("preventivo:" + p.id)) || prezzoCent === null) return;
+  azioneVendere("preventivo:" + p.id, () => api.rispondiPreventivo(p.id, B.risposta.trim(), prezzoCent), async (x) => {
+    if (x.ok) {
+      V.risponde = null;
+      delete V.bozze[p.id];
+      toast("Risposta inviata al cliente.", "ok");
+      await caricaPreventivi();
+    } else {
+      toast(x.errore);
+      if (x.stato === 404 || x.stato === 409) await caricaPreventivi();
+    }
+  });
+}
+
+// ---- codici sconto
+function panCodici() {
+  const V = T.ven;
+  const F = V.codice;
+  const campo = (chiave, etichetta, extra, classe = "campo-t") =>
+    h("label", { class: classe }, etichetta,
+      h("input", { autocomplete: "off", value: F[chiave], ...extra, oninput: (e) => { F[chiave] = e.target.value; } }));
+  const occ = inCorsoVendere("codice:nuovo");
+  return h("div", { class: "pan", role: "region", "aria-label": "Codici sconto" },
+    titoloPan("Codici sconto", 0),
+    h("div", { class: "griglia-codice" },
+      campo("codice", "Codice", { type: "text", maxlength: "12", placeholder: "NATALE", autocapitalize: "characters", class: "maiuscolo" }),
+      campo("sconto", "Sconto (euro)", { type: "text", inputmode: "decimal", placeholder: "5" }),
+      campo("minimo", "Spesa minima (euro)", { type: "text", inputmode: "decimal", placeholder: "nessuna" }),
+      campo("scade", "Vale fino al", { type: "date", min: oggiRoma() }),
+      campo("usi", "Usi", { type: "text", inputmode: "numeric", placeholder: "50" }),
+    ),
+    V.erroreCodice ? h("p", { class: "errore-box" }, V.erroreCodice) : null,
+    h("div", { class: "az" }, h("button", { class: "si", disabled: occ, onclick: () => creaCodice() }, "Crea codice")),
+    elencoVendere(V.codici, "Nessun codice sconto.", rigaCodice),
+  );
+}
+
+function creaCodice() {
+  const V = T.ven;
+  const c = corpoCodice(V.codice, oggiRoma());
+  if ("errore" in c) {
+    V.erroreCodice = c.errore;
+    return disegna();
+  }
+  V.erroreCodice = null;
+  azioneVendere("codice:nuovo", () => api.creaCodice(c.corpo), async (x) => {
+    if (x.ok) {
+      V.codici = [x.dati.codice, ...(V.codici ?? []).filter((k) => k.id !== x.dati.codice.id)];
+      V.codice = { codice: "", sconto: "", minimo: "", scade: "", usi: "" };
+      toast(`Codice ${x.dati.codice.codice} creato.`, "ok");
+    } else {
+      V.erroreCodice = x.errore;
+    }
+  });
+}
+
+function rigaCodice(c) {
+  const t = testoCodice(c, new Date());
+  const occ = inCorsoVendere("codice:" + c.id);
+  const id = `codice-${c.id}`;
+  return h("article", { class: "vr riga-leva" },
+    h("div", { class: "dati", id }, h("p", {}, h("b", {}, t.titolo)), h("p", { class: "sotto" }, t.riga)),
+    h("button", {
+      class: c.attivo ? "leva" : "leva no", role: "switch", "aria-checked": c.attivo ? "true" : "false", "aria-labelledby": id,
+      disabled: occ,
+      onclick: () => azioneVendere("codice:" + c.id, () => api.statoCodice(c.id, !c.attivo), (x) => {
+        if (!x.ok) return toast(x.errore);
+        T.ven.codici = (T.ven.codici ?? []).map((k) => (k.id === c.id ? { ...k, attivo: !c.attivo } : k));
+        toast(c.attivo ? `${c.codice}: spento.` : `${c.codice}: acceso.`, "ok");
+      }),
+    }),
+  );
+}
+
+// ---- kit, formati convenienza e cassette
+function panKit() {
+  const V = T.ven;
+  return h("div", { class: "pan", role: "region", "aria-label": "Kit, formati convenienza e cassette" },
+    titoloPan("Kit, formati convenienza e cassette", 0),
+    elencoVendere(V.kit, "Nessun kit, formato convenienza o cassetta.", rigaKit),
+    V.kitAperto === "nuovo"
+      ? formaKit(null)
+      : h("div", { class: "az" },
+        h("button", { class: "cor", onclick: () => { V.kitAperto = "nuovo"; V.forma = formaKitVuota(); disegna(); } }, "+ Nuovo")),
+    h("p", { class: "spiega" }, "Il prezzo lo decide lei: è fisso, senza la regola del ,99."),
+  );
+}
+
+function rigaKit(p) {
+  const V = T.ven;
+  const occ = inCorsoVendere("kit:" + p.id);
+  const foto = linkFotoSicuro(p.fotoUrl);
+  const senza = p.prezzoCent === null;
+  const id = `kit-${p.id}`;
+  const sotto = [TIPI_KIT[p.tipo] ?? "", senza ? "senza prezzo, non in vendita" : formatoPrezzo(p.prezzoCent), p.descrizione || null]
+    .filter(Boolean).join(" · ");
+  return h("article", { class: "vr kit" },
+    h("div", { class: "riga-leva" },
+      foto ? h("img", { class: "kit-foto", src: foto, alt: "", loading: "lazy" }) : null,
+      h("button", {
+        class: "dati", id, "aria-expanded": V.kitAperto === p.id ? "true" : "false",
+        onclick: () => {
+          V.kitAperto = V.kitAperto === p.id ? null : p.id;
+          V.forma = { ...formaKitVuota(p.tipo), nome: p.nome, descrizione: p.descrizione ?? "", prezzo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", "") };
+          disegna();
+        },
+      }, h("b", {}, p.nome), h("span", { class: "sotto" }, sotto)),
+      h("button", {
+        class: p.attivo ? "leva" : "leva no", role: "switch", "aria-checked": p.attivo ? "true" : "false", "aria-labelledby": id,
+        // senza prezzo non si accende: il server risponderebbe «Prima metta il prezzo.»
+        disabled: occ || (senza && !p.attivo),
+        onclick: () => azioneVendere("kit:" + p.id, () => api.salvaKit({ id: p.id, tipo: p.tipo, attivo: !p.attivo }), (x) => {
+          if (!x.ok) return toast(x.errore);
+          aggiornaKit(x.dati.prodotto);
+          toast(p.attivo ? `${p.nome}: tolto dalla vendita.` : `${p.nome}: in vendita.`, "ok");
+        }),
+      }),
+    ),
+    V.kitAperto === p.id ? formaKit(p) : null,
+  );
+}
+
+function aggiornaKit(nuovo) {
+  const V = T.ven;
+  const v = V.kit ?? [];
+  V.kit = v.some((k) => k.id === nuovo.id) ? v.map((k) => (k.id === nuovo.id ? nuovo : k)) : [...v, nuovo];
+}
+
+/** Nome, descrizione, prezzo e foto; il tipo si sceglie solo per uno nuovo. @param {any} p il kit, o null se nuovo */
+function formaKit(p) {
+  const V = T.ven;
+  const F = V.forma;
+  const chiave = "kit:" + (p?.id ?? "nuovo");
+  const occ = inCorsoVendere(chiave);
+  const campo = (k, etichetta, extra) =>
+    h("label", { class: "campo-t" }, etichetta, h("input", { type: "text", autocomplete: "off", value: F[k], ...extra, oninput: (e) => { F[k] = e.target.value; } }));
+  const anteprima = F.anteprima ?? (p ? linkFotoSicuro(p.fotoUrl) : null);
+  return h("div", { class: "correggi" },
+    p ? null : h("label", { class: "campo-t" }, "Tipo",
+      h("select", { onchange: (e) => { F.tipo = e.target.value; } },
+        ...Object.entries(TIPI_KIT).map(([v, t]) => h("option", { value: v, selected: F.tipo === v }, t)))),
+    campo("nome", "Nome", { maxlength: "60", placeholder: "Kit minestrone" }),
+    h("label", { class: "campo-t" }, "Descrizione",
+      h("textarea", { rows: "2", maxlength: "300", placeholder: "Per esempio: per 4 persone", oninput: (e) => { F.descrizione = e.target.value; } }, F.descrizione)),
+    campo("prezzo", "Prezzo (euro)", { inputmode: "decimal", placeholder: "9,00" }),
+    h("div", { class: "az" },
+      anteprima ? h("img", { class: "kit-foto", src: anteprima, alt: "" }) : null,
+      tastoFoto(anteprima ? "Cambia foto" : "Foto (facoltativa)", "chiara", async (file) => {
+        try {
+          const f = await preparaFoto(file, LATO_STORIA);
+          F.foto = f.b64;
+          F.anteprima = f.url;
+          F.errore = null;
+        } catch (e) {
+          F.errore = e instanceof Error ? e.message : String(e);
+        }
+        disegna();
+      })),
+    F.errore ? h("p", { class: "errore-box" }, F.errore) : null,
+    h("div", { class: "az" },
+      h("button", { class: "si", disabled: occ, onclick: () => salvaKit(p) }, "Salvi"),
+      h("button", { class: "cor", disabled: occ, onclick: () => { V.kitAperto = null; disegna(); } }, "Annulli")),
+  );
+}
+
+function salvaKit(p) {
+  const V = T.ven;
+  const F = V.forma;
+  const c = corpoKit(F, p);
+  if ("errore" in c) {
+    F.errore = c.errore;
+    return disegna();
+  }
+  const corpo = F.foto ? { ...c.corpo, foto: F.foto } : c.corpo;
+  azioneVendere("kit:" + (p?.id ?? "nuovo"), () => api.salvaKit(corpo), (x) => {
+    if (!x.ok) {
+      F.errore = x.errore;
+      return;
+    }
+    const nuovo = x.dati.prodotto;
+    aggiornaKit(nuovo);
+    V.kitAperto = null;
+    V.forma = formaKitVuota();
+    const inviate = proposteInviateTesto(nuovo.nome, nuovo.prezzoCent, x.dati.proposteInviate);
+    toast(inviate ?? `${nuovo.nome}: salvato.`, "ok", inviate ? 6000 : undefined);
+  });
+}
+
+// ---- nella scheda del prodotto: «Glielo prepariamo noi» e porzione per persona
+function modificaVendere(p) {
+  const occ = T.inCorso.has(p.id);
+  const laboratorio = (T.prodottiTutti ?? []).filter((x) => x.categoria === CATEGORIA_LABORATORIO && x.id !== p.id);
+  const idPrep = `prep-${p.id}`;
+  const idPorz = `porz-${p.id}`;
+  const spiega = h("p", { class: "diventa", "aria-live": "polite" });
+  const salva = h("button", { class: "pill lime", onclick: () => conferma() }, "Salvi la porzione");
+  const aggiorna = () => {
+    const g = porzioneDaTesto(T.mod.porz);
+    if (g === undefined) spiega.replaceChildren("Scriva i grammi, da 20 a 2000");
+    else if (g === null) spiega.replaceChildren("Vuota: quella della categoria (frutta 200 g, verdura 250 g)");
+    else spiega.replaceChildren("A persona ", h("b", {}, `${g} g`));
+    salva.disabled = g === undefined || g === (p.porzioneG ?? null) || T.inCorso.has(p.id);
+  };
+  const conferma = () => {
+    const g = porzioneDaTesto(T.mod?.porz ?? "");
+    if (g === undefined || g === (p.porzioneG ?? null)) return;
+    salvaProdotto(p, { porzioneG: g }, g === null ? `${p.nome}: porzione della categoria.` : `${p.nome}: ${g} g a persona.`);
+  };
+  const campo = h("input", {
+    id: idPorz, type: "text", inputmode: "numeric", autocomplete: "off", enterkeyhint: "done", placeholder: "vuota",
+    value: T.mod.porz ?? "",
+    oninput: (e) => { T.mod.porz = e.target.value; aggiorna(); },
+    onkeydown: (e) => { if (e.key === "Enter") conferma(); },
+  });
+  aggiorna();
+  const prepara = p.categoria === CATEGORIA_LABORATORIO ? null : laboratorio.length === 0
+    ? h("p", { class: "aiuto" }, "Glielo prepariamo noi: nessun prodotto nella categoria «Laboratorio (pronti)».")
+    : h("label", { class: "fino" }, h("span", { class: "aiuto", id: idPrep }, "Glielo prepariamo noi"),
+      h("select", {
+        "aria-labelledby": idPrep, disabled: occ,
+        onchange: (e) => {
+          const v = e.target.value || null;
+          const x = laboratorio.find((l) => l.id === v);
+          salvaProdotto(p, { preparatoId: v }, x ? `${p.nome}: glielo prepariamo noi, ${x.nome}.` : `${p.nome}: senza versione pronta.`);
+        },
+      },
+      h("option", { value: "", selected: !p.preparatoId }, "Nessuno"),
+      ...laboratorio.map((l) => h("option", { value: l.id, selected: p.preparatoId === l.id }, l.nome))));
+  return h("div", { class: "peso-medio" },
+    prepara,
+    h("label", { for: idPorz, class: "aiuto" }, "Porzione per persona (g)"),
+    h("div", { class: "fila" }, campo, spiega),
+    h("p", { class: "aiuto" }, "La usa «per quante persone» dell'app per suggerire le quantità."),
+    h("div", { class: "bt" }, salva),
+  );
+}
+
 // ------------------------------------------------------------------ Clienti
 let attesaRicerca = null;
 
@@ -1562,8 +2145,50 @@ function clienti() {
   return [
     testa("Clienti", () => cambiaTab("oggi")),
     h("label", { class: "cerca vetro" }, icona(SVG.cerca), campo),
-    h("section", { class: "foglio" }, risultati),
+    h("section", { class: "foglio" }, risultati, vendereQui() ? h("div", { class: "dentro tes ven" }, panSpariti()) : null),
   ];
+}
+
+// ---- «Non ordinano da un po'» (blocco 5, solo dove c'è «Vendere»)
+async function caricaSpariti() {
+  const C = T.cli;
+  if (!vendereQui()) return;
+  const r = await api.spariti();
+  if (r.ok) {
+    C.spariti = r.dati.clienti;
+    C.erroreSpariti = null;
+  } else {
+    C.erroreSpariti = r.errore;
+  }
+}
+function ridisegnaClienti() {
+  if (T.tab === "clienti" && !occupato(main)) disegna();
+}
+
+function panSpariti() {
+  const C = T.cli;
+  const v = C.spariti;
+  let corpo;
+  if (!v && C.erroreSpariti) {
+    corpo = [
+      h("p", { class: "errore-box" }, C.erroreSpariti),
+      h("div", { class: "az" }, h("button", { class: "cor", onclick: () => { C.erroreSpariti = null; disegna(); caricaSpariti().then(ridisegnaClienti); } }, "Riprovi")),
+    ];
+  } else if (!v) corpo = h("p", { class: "vuoto-msg" }, "Un momento...");
+  else if (v.length === 0) corpo = h("p", { class: "vuoto-msg" }, "Nessun cliente abituale manca da troppo.");
+  else {
+    corpo = v.map((c) =>
+      h("article", { class: "vr sparito" },
+        h("div", { class: "dati" }, h("p", {}, h("b", {}, c.nome)), h("p", { class: "sotto" }, testoSparito(c))),
+        h("div", { class: "az" }, h("button", { class: "cor", onclick: () => apriCliente(c) }, "Scheda")),
+      )
+    );
+  }
+  return h("div", { class: "pan", role: "region", "aria-label": "Non ordinano da un po'" },
+    titoloPan("Non ordinano da un po'", v?.length ?? 0),
+    corpo,
+    h("p", { class: "spiega" }, "Clienti abituali spariti: decide lei se chiamarli o mandare un codice sconto."),
+  );
 }
 
 async function cercaClienti() {
@@ -1605,10 +2230,128 @@ function apriCliente(c) {
   C.codice = null;
   C.ordini = null;
   C.erroreOrdini = null;
+  C.scheda = null;
+  C.erroreScheda = null;
+  C.nota = null;
   T.aperto = null;
   disegna();
   window.scrollTo(0, 0);
   caricaOrdiniCliente(c);
+  caricaScheda(c);
+}
+
+// ---- scheda del cliente (blocco 5, anteprima 11): solo dove c'è «Vendere» (le rotte rispondono 403 altrove)
+async function caricaScheda(c) {
+  const C = T.cli;
+  if (!vendereQui()) return;
+  const r = await api.schedaCliente(c.id);
+  if (C.scelto?.id !== c.id) return; // nel frattempo ha cambiato cliente
+  if (r.ok) {
+    C.scheda = r.dati;
+    C.erroreScheda = null;
+    // dalla riga di «Non ordinano da un po'» arrivano solo nome e telefono: il resto (numero da verificare) è della scheda
+    C.scelto = { ...C.scelto, ...r.dati.cliente };
+    // la nota già in scrittura resta (una scheda riletta non cancella ciò che il titolare sta scrivendo)
+    if (!C.nota) C.nota = { testo: r.dati.cliente.notaBanco ?? "", salvata: r.dati.cliente.notaBanco ?? "", errore: null, riprova: false, ancora: false };
+  } else {
+    C.erroreScheda = r.errore;
+  }
+  ridisegnaClienti();
+}
+
+/** Statistiche, livello, «compra sempre», preferiti, spesa fissa e nota del banco del cliente scelto. */
+function panScheda(c) {
+  const C = T.cli;
+  const s = C.scheda;
+  const pan = (...figli) => h("div", { class: "pan scheda-cli", role: "region", "aria-label": `Scheda di ${c.nome}` }, ...figli);
+  if (!s && C.erroreScheda) {
+    return pan(
+      h("p", { class: "errore-box" }, C.erroreScheda),
+      h("div", { class: "az" }, h("button", { class: "cor", onclick: () => { C.erroreScheda = null; disegna(); caricaScheda(c); } }, "Riprovi")),
+    );
+  }
+  if (!s || !C.nota) return pan(h("p", { class: "vuoto-msg" }, "Un momento..."));
+  const st = s.statistiche;
+  const numero = (etichetta, valore) => h("div", { class: "num" }, h("span", {}, etichetta), h("b", {}, valore));
+  const chips = (v, vuoto) => v.length ? h("div", { class: "chips" }, v.map((x) => h("span", { class: "chip" }, x.nome))) : h("p", { class: "sotto" }, vuoto);
+  const N = C.nota;
+  const conta = h("p", { class: N.testo.trim().length > MAX_NOTA_BANCO ? "aiuto troppo" : "aiuto" }, `${N.testo.trim().length}/${MAX_NOTA_BANCO}`);
+  return pan(
+    h("h3", {}, "Scheda del cliente", h("span", { class: "livello" }, st.ordini === 0 ? "nessun ordine" : testoOgni(st.ogniGiorni))),
+    h("div", { class: "numeri" },
+      numero("Ordini", String(st.ordini)),
+      numero("Ogni", typeof st.ogniGiorni === "number" ? `${Math.max(1, st.ogniGiorni)} gg` : "—"),
+      numero("Spesa media", typeof st.spesaMediaCent === "number" ? formatoPrezzo(st.spesaMediaCent) : "—"),
+      s.livello ? numero("Livello", s.livello.nome) : null,
+    ),
+    h("h4", {}, "Compra sempre"),
+    chips(st.sempre, "Servono almeno due ordini per dirlo."),
+    h("h4", {}, "Preferiti"),
+    chips(s.preferiti, "Nessun preferito."),
+    h("h4", {}, "Spesa fissa"),
+    h("p", { class: "fissa" }, testoSpesaFissa(s.spesaFissa) ?? "Nessuna spesa fissa."),
+    h("h4", {}, h("label", { for: "nota-banco" }, "Nota del banco")),
+    h("div", { class: "campo-t" },
+      h("textarea", {
+        id: "nota-banco",
+        rows: "2",
+        value: N.testo,
+        placeholder: "La vede solo il banco, mai il cliente.",
+        oninput: (e) => {
+          N.testo = e.target.value;
+          const n = N.testo.trim().length;
+          conta.textContent = `${n}/${MAX_NOTA_BANCO}`;
+          conta.className = n > MAX_NOTA_BANCO ? "aiuto troppo" : "aiuto";
+        },
+        onchange: () => salvaNota(c.id),
+      }),
+    ),
+    conta,
+    N.errore ? h("p", { class: "errore-box" }, N.errore) : null,
+    N.errore && N.riprova ? h("div", { class: "az" }, h("button", { class: "cor", onclick: () => salvaNota(c.id) }, "Riprovi")) : null,
+  );
+}
+
+/**
+ * Salva la nota all'uscita dal campo, una richiesta per volta per cliente. Se il titolare cambia la nota mentre il
+ * salvataggio è in corso, alla fine parte quella nuova; se intanto ha chiuso la scheda, un errore arriva comunque.
+ */
+async function salvaNota(id) {
+  const C = T.cli;
+  const N = C.nota;
+  if (!N || C.scelto?.id !== id) return;
+  const chiave = "nota:" + id;
+  if (inVolo.occupata(chiave)) {
+    N.ancora = true;
+    return;
+  }
+  const d = notaDaSalvare(N.testo, N.salvata);
+  if (d === null || "errore" in d) {
+    N.errore = d === null ? null : d.errore;
+    N.riprova = false;
+    // «change» arriva col campo ancora attivo: si ridisegna appena il campo è lasciato
+    setTimeout(ridisegnaClienti, 0);
+    return;
+  }
+  const nome = C.scelto.nome;
+  N.errore = null;
+  const r = await inVolo(chiave, () => api.notaCliente(id, d.nota));
+  if (r.ok) N.salvata = d.nota;
+  if (C.scelto?.id !== id || C.nota !== N) {
+    if (!r.ok) toast(`La nota di ${nome} non è stata salvata: ${r.errore}`);
+    return;
+  }
+  if (r.ok) {
+    toast("Nota salvata.", "ok");
+  } else {
+    N.errore = r.errore;
+    N.riprova = true;
+  }
+  if (N.ancora) {
+    N.ancora = false;
+    if (r.ok) return salvaNota(id);
+  }
+  ridisegnaClienti();
 }
 
 /** Ultimi 20 ordini del cliente scelto (solo titolare e supervisore). */
@@ -1653,13 +2396,14 @@ function schedaCliente(c) {
   const tel = soloCifre(c.telefono);
   const occupatoQui = T.inCorso.has(c.id);
   return [
-    testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; T.aperto = null; T.verifica = null; disegna(); }),
+    testa("Cliente", () => { C.scelto = null; C.codice = null; C.ordini = null; C.scheda = null; C.nota = null; T.aperto = null; T.verifica = null; disegna(); }),
     h("section", { class: "cli entra" },
       h("div", { class: "in", "aria-hidden": "true" }, iniziali(c.nome)),
       h("div", {}, h("h3", {}, c.nome), h("p", {}, c.telefono ?? "senza telefono"), etichettaDaVerificare(c)),
     ),
     h("section", { class: "foglio" },
       h("div", { class: "dentro" },
+        vendereQui() ? h("div", { class: "tes ven" }, panScheda(c)) : null,
         puoDareCodice(c) ? (C.codice
           ? h("div", { class: "box", role: "status" },
             h("h5", {}, "Codice per cambio telefono"),
