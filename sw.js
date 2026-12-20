@@ -10,8 +10,10 @@
 // banco-v6: scheda «Vendere» (regali, preventivi, codici sconto, kit) e, in «Prodotti», «Glielo prepariamo noi» e la
 // porzione per persona (19/12/2026); nella stessa versione, non ancora pubblicata, scheda cliente con la nota del banco,
 // «Non ordinano da un po'», «Prenotati» in Ordini e la scritta «aggiunta» sulle righe aggiunte (Task 23).
+// banco-v7: blocco 6, «Dal magazzino» e «Da smaltire» (suggerimenti), collegamento ai prodotti del magazzino e «In prima fila
+// oggi» (20/12/2026).
 // deno-lint-ignore no-unused-vars
-const VERSIONE = "banco-v6";
+const VERSIONE = "banco-v7";
 const ICONA = "img/icona-192.png";
 const TITOLO_RIPIEGO = "Nuovo ordine";
 

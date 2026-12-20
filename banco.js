@@ -125,6 +125,21 @@ import {
   testoPrenotato,
   testoSparito,
   testoSpesaFissa,
+  testoStatoMagazzino,
+  testoRigaMagazzino,
+  testoProposta,
+  testoNonCollegati,
+  contoPrimaFila,
+  testoEccedenza,
+  idMagazzinoDaSelect,
+  testoSpariti,
+  testoElencoNonLetto,
+  testoWhatsAppSparito,
+  linkWhatsApp,
+  testoContattato,
+  testoPreferenze,
+  confrontoNumeri,
+  testoTratto,
 } from "./api.js";
 import {
   apriPreparazione,
@@ -467,6 +482,7 @@ function statoIniziale() {
       // blocco 5, solo dove si può usare «Vendere»: scheda del cliente scelto, sua nota, «Non ordinano da un po'»
       scheda: null, erroreScheda: null, nota: null, spariti: null, erroreSpariti: null,
     },
+    num: { periodo: "settimana", dati: { settimana: null, mese: null }, errore: null }, // «Numeri» (blocco 6): un tratto per periodo
     pren: { ordini: null, errore: null }, // «Prenotati» in Ordini (GET /t/prenotati)
     // «Fatti» di un giorno passato: giorno null = oggi (allora valgono gli ordini del giro dei 30 secondi)
     storico: { giorno: null, ordini: null, errore: null },
@@ -482,6 +498,11 @@ function statoIniziale() {
     neg: statoNegozio(),
     tes: statoTessera(),
     ven: statoVendere(),
+    // blocco 6: magazzino come suggerimento (solo Galatina), «Da smaltire» e «In prima fila oggi»
+    mag: { dati: null, elenco: null, aperto: false, scelte: {} },
+    ecc: null, // GET /t/eccedenze, solo con almeno una proposta in «Oggi»
+    eccScelta: null, // magProdottoId con più prodotti collegati: prima la scelta
+    pf: null, // { accesi, massimo } da GET /t/prodotti
   };
 }
 const T = statoIniziale();
@@ -496,7 +517,7 @@ async function caricaOggi() {
   const r = await api.oggi();
   if (r.ok) T.oggi = r.dati;
   else toast(r.errore);
-  if (r.ok) await caricaProposte();
+  if (r.ok) await Promise.all([caricaProposte(), caricaEccedenze()]);
   return r.ok;
 }
 /** Una proposta è in corso di decisione: il giro dei 30 secondi non tocca l'elenco finché non torna la risposta. */
@@ -560,6 +581,7 @@ async function caricaProdotti() {
   if (r.ok) {
     T.prodottiTutti = r.dati.prodotti;
     T.prodotti = ordinaProdotti(r.dati.prodotti);
+    T.pf = r.dati.primaFila ?? null;
   } else toast(r.errore);
 }
 
@@ -571,7 +593,8 @@ function disegna() {
   if (T.tab === "tessera" && !tesseraQui()) T.tab = "oggi";
   if (T.tab === "vendere" && !vendereQui()) T.tab = "oggi";
   if (T.seg === "pren" && !vendereQui()) T.seg = "prep";
-  const viste = { oggi, ordini, prodotti, vendere, clienti, negozio, tessera };
+  if (T.tab === "numeri" && !vendereQui()) T.tab = "oggi"; // come le rotte: 403 dove «Vendere» non c'è
+  const viste = { oggi, ordini, prodotti, vendere, clienti, negozio, tessera, numeri };
   main.replaceChildren(...viste[T.tab]().filter(Boolean)); // un null diventerebbe la scritta «null»
   basso.replaceChildren(barra());
   disegnaBarraNegozi();
@@ -617,8 +640,9 @@ async function cambiaTab(id) {
     await Promise.all([caricaOggi(), caricaOrdini(), caricaAvviso()]);
   }
   if (id === "ordini") await Promise.all([caricaOrdini(), caricaStorico(), caricaPrenotati()]);
+  if (id === "numeri") await caricaNumeri();
   if (id === "clienti") await Promise.all([caricaSpariti(), T.cli.scelto ? caricaScheda(T.cli.scelto) : null]);
-  if (id === "prodotti" && !T.prodotti) await caricaProdotti();
+  if (id === "prodotti") await Promise.all([T.prodotti ? null : caricaProdotti(), caricaMagazzino()]);
   if (id === "vendere") {
     T.ven.paga = null;
     T.ven.risponde = null;
@@ -671,6 +695,7 @@ function oggi() {
     h("section", { class: "corpo entra" },
       riquadroProposte(),
       riquadroScontrini(),
+      riquadroDaSmaltire(),
       h("div", { class: "incasso" },
         h("small", {}, "Da incassare"),
         h("b", {}, formatoPrezzo(g.daIncassareCent)),
@@ -681,6 +706,7 @@ function oggi() {
         h("div", { class: "vetro" }, h("b", {}, String(g.pronti)), h("span", {}, "pronti per il giro")),
         h("div", { class: "vetro" }, h("b", { style: "color:var(--lime2)" }, String(g.ordiniSettimana)), h("span", {}, "ordini questa settimana")),
       ),
+      ...(vendereQui() ? righeSpariti(g) : []),
       g.avvisiNonInviati > 0
         ? h("div", { class: "sugg", role: "alert" },
           h("small", {}, "Avviso Telegram"),
@@ -722,6 +748,84 @@ function oggi() {
       h("button", { class: "pill esci", onclick: () => esciDaQuestoTelefono() }, "Esci da questo telefono"),
     ),
   ];
+}
+
+/**
+ * «Oggi», dove c'è «Vendere»: la riga «4 clienti abituali non ordinano da un po'» (apre l'elenco, solo se ce ne sono) e il
+ * tasto «Numeri». Nessun messaggio parte da qui.
+ */
+function righeSpariti(g) {
+  const sp = testoSpariti(g.spariti);
+  return [
+    sp
+      ? h("button", { class: "rigav vetro", onclick: () => cambiaTab("clienti") },
+        h("span", { class: "txt" }, h("strong", {}, sp), h("span", {}, "Apra l'elenco: decide lei se scrivere o chiamare")))
+      : null,
+    h("button", { class: "rigav vetro", onclick: () => cambiaTab("numeri") },
+      h("span", { class: "txt" }, h("strong", {}, "Numeri"), h("span", {}, "Settimana e mese a confronto con il periodo prima"))),
+  ];
+}
+
+// ------------------------------------------------------------------ Numeri (blocco 6): solo dove c'è «Vendere»
+async function caricaNumeri() {
+  const N = T.num;
+  const periodo = N.periodo;
+  const r = await api.numeri(periodo);
+  if (r.ok) {
+    N.dati[periodo] = r.dati;
+    if (N.periodo === periodo) N.errore = null;
+  } else if (N.periodo === periodo) {
+    N.errore = r.errore;
+  }
+  if (T.tab === "numeri" && !occupato(main)) disegna();
+}
+
+function numeri() {
+  return [
+    testa("Numeri", () => cambiaTab("oggi")),
+    h("section", { class: "foglio" }, h("div", { class: "dentro tes ven" }, panNumeri())),
+  ];
+}
+
+function panNumeri() {
+  const N = T.num;
+  const d = N.dati[N.periodo];
+  const scegli = (periodo, nome) =>
+    h("button", {
+      class: N.periodo === periodo ? "on" : "",
+      "aria-pressed": N.periodo === periodo ? "true" : "false",
+      onclick: () => { N.periodo = periodo; N.errore = null; disegna(); caricaNumeri(); },
+    }, nome);
+  const corpo = [];
+  if (!d && N.errore) {
+    corpo.push(
+      h("p", { class: "errore-box" }, N.errore),
+      h("div", { class: "az" }, h("button", { class: "cor", onclick: () => { N.errore = null; disegna(); caricaNumeri(); } }, "Riprovi")),
+    );
+  } else if (!d) {
+    corpo.push(h("p", { class: "vuoto-msg" }, "Un momento..."));
+  } else {
+    corpo.push(
+      h("p", { class: "avviso-num", role: "note" }, d.avviso),
+      h("p", { class: "sotto" }, `${testoTratto(d.attuale)} contro ${testoTratto(d.prima)}`),
+      h("div", { class: "num-righe" }, ...confrontoNumeri(d.attuale, d.prima).map((r) =>
+        h("div", { class: "num-riga" },
+          h("span", { class: "et" }, r.etichetta),
+          h("b", {}, r.attuale),
+          h("span", { class: `dif ${r.diff.verso}` }, r.diff.testo),
+          h("small", {}, `prima: ${r.prima}`)))),
+      h("h4", {}, "I più ordinati"),
+      d.attuale.piuOrdinati.length === 0
+        ? h("p", { class: "sotto" }, "Nessun ordine in questo periodo.")
+        : h("ol", { class: "piu-ordinati" }, d.attuale.piuOrdinati.map((x) =>
+          h("li", {}, h("span", {}, x.nome), h("b", {}, x.ordini === 1 ? "1 ordine" : `${x.ordini} ordini`)))),
+    );
+    if (N.errore) corpo.push(h("p", { class: "errore-box" }, N.errore));
+  }
+  return h("div", { class: "pan numeri-pan", role: "region", "aria-label": "Numeri" },
+    h("div", { class: "seg", role: "group", "aria-label": "Periodo" }, scegli("settimana", "Questa settimana"), scegli("mese", "Questo mese")),
+    ...corpo,
+  );
 }
 
 /** In cima a «Oggi», solo se ce ne sono: le proposte degli altri negozi, con Accetta e Rifiuta. */
@@ -1272,7 +1376,9 @@ function prodotti() {
       seg("tutti", "Tutti", tutti?.length ?? 0), seg("finiti", "Finiti", finiti), senza ? seg("senza", "Senza prezzo", senza) : null),
     h("section", { class: "foglio" },
       h("div", { class: "dentro", style: "gap:9px" },
+        riquadroMagazzino(),
         h("label", { class: "cercaf" }, icona(SVG.cerca), campo),
+        T.pf ? h("p", { class: "aiuto conto-pf" }, `In prima fila oggi: ${contoPrimaFila(T.pf.accesi, T.pf.massimo)}`) : null,
         h("p", { class: "aiuto" }, "Tocchi il prezzo per cambiarlo, metterlo in offerta o segnarlo «Arrivato oggi» (e, per i prodotti al kg, il peso medio di un pezzo). L'interruttore dice se il prodotto è disponibile oggi."),
         senza
           ? h("p", { class: "aiuto" }, "I prodotti «Senza prezzo» i clienti non li vedono: col primo prezzo vanno in vendita.")
@@ -1295,6 +1401,18 @@ function elencoProdotti() {
   const v = T.prodotti.filter((p) => nelGruppo(p) && (q === "" || senzaAccenti(p.nome).includes(q)));
   if (v.length === 0) return [h("p", { class: "vuoto-msg" }, "Nessun prodotto con questo nome.")];
   return v.map(rigaProdotto);
+}
+
+/** I campi del riquadro di modifica di un prodotto, all'apertura. */
+function statoModifica(p) {
+  return {
+    id: p.id,
+    testo: p.prezzoCent === null ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
+    peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
+    prov: p.provenienza ?? "",
+    porz: p.porzioneG ? String(p.porzioneG) : "",
+    ...statoOfferta(p),
+  };
 }
 
 function rigaProdotto(p) {
@@ -1320,15 +1438,9 @@ function rigaProdotto(p) {
         "aria-label": `Prezzo di ${p.nome}: ${prezzoTesto(p)}. Tocchi per ${senza ? "metterlo" : "cambiarlo"}`,
         "aria-expanded": inModifica ? "true" : "false",
         onclick: () => {
-          T.mod = inModifica ? null : {
-            id: p.id,
-            testo: senza ? "" : formatoPrezzo(p.prezzoCent).replace(" €", ""),
-            peso: p.pesoMedioG ? String(p.pesoMedioG / 1000).replace(".", ",") : "",
-            prov: p.provenienza ?? "",
-            porz: p.porzioneG ? String(p.porzioneG) : "",
-            ...statoOfferta(p),
-          };
+          T.mod = inModifica ? null : statoModifica(p);
           ridisegnaProdotti(p.id);
+          if (!inModifica && magazzinoAttivo() && !T.mag.elenco) caricaElencoMagazzino().then(() => { if (T.tab === "prodotti" && !occupato(main)) disegna(); });
         },
       }, senza ? prezzoTesto(p) : formatoPrezzo(p.prezzoCent)),
       // senza prezzo non c'è niente da accendere: il prodotto va in vendita col primo prezzo
@@ -1350,6 +1462,7 @@ function rigaProdotto(p) {
         p.provenienza ? h("span", { class: "da-dove" }, `Da ${p.provenienza}`) : null,
         ...(p.altriPrezzi ?? []).map((a) => h("span", { class: "diverso" }, altroPrezzoTesto(a))))
       : null,
+    senza ? null : levaPrimaFila(p),
     inModifica ? modificaPrezzo(p) : null,
   );
   return el;
@@ -1413,6 +1526,7 @@ function modificaPrezzo(p) {
     // solo i prodotti al kg si possono ordinare a pezzi (pagandoli al kg)
     p.unita === "kg" ? modificaPesoMedio(p) : null,
     modificaProvenienza(p),
+    campoMagazzino(p),
     vendereQui() ? modificaVendere(p) : null,
   );
 }
@@ -1639,7 +1753,9 @@ async function salvaProdotto(p, campi, fatto) {
   if (r.ok) {
     const nuovo = r.dati.prodotto;
     // la risposta porta il solo prodotto: offerta, arrivo e prezzi dell'altro negozio restano quelli letti con l'elenco
-    const unisci = (x) => x.id === nuovo.id ? { ...nuovo, altriPrezzi: x.altriPrezzi, offerta: x.offerta, arrivatoOggi: x.arrivatoOggi } : x;
+    const unisci = (x) => x.id === nuovo.id
+      ? { ...nuovo, altriPrezzi: x.altriPrezzi, offerta: x.offerta, arrivatoOggi: x.arrivatoOggi, primaFila: x.primaFila, magProdottoId: x.magProdottoId }
+      : x;
     T.prodotti = ordinaProdotti(T.prodotti.map((x) => unisci(x)));
     if (T.prodottiTutti) T.prodottiTutti = T.prodottiTutti.map((x) => unisci(x));
     if (campi.prezzoCent !== undefined || campi.pesoMedioG !== undefined) T.mod = null;
@@ -1654,6 +1770,219 @@ async function salvaProdotto(p, campi, fatto) {
     toast(r.errore);
   }
   disegna();
+}
+
+// ------------------------------------------------------------------ magazzino, «Da smaltire», prima fila (blocco 6)
+// Il magazzino è solo un suggerimento: la disponibilità cambia solo con salvaProdotto, le offerte solo dal modulo di sempre.
+const magazzinoAttivo = () => !!T.mag.dati && T.mag.dati.stato !== "spento";
+
+async function caricaMagazzino() {
+  const r = await api.magazzino();
+  // rete o server in errore: il riquadro dice che non si legge, senza fermare i prodotti
+  T.mag.dati = r.ok ? r.dati : { stato: "non_leggibile", conta: null, ultima: null, prodotti: [], nonCollegati: 0, legamiRotti: 0 };
+  if (T.tab === "prodotti" && !occupato(main)) disegna();
+}
+/** Prodotti del magazzino (nome e reparto) e prodotti dell'app con il suggerito: serve ai collegamenti. */
+async function caricaElencoMagazzino() {
+  const r = await api.magazzinoProdotti();
+  if (r.ok) T.mag.elenco = r.dati;
+  else toast(r.errore);
+}
+async function caricaEccedenze() {
+  if (!(T.oggi?.eccedenze > 0)) {
+    T.ecc = null;
+    return;
+  }
+  const r = await api.eccedenze();
+  T.ecc = r.ok ? r.dati : null;
+}
+
+/** Il riquadro «Dal magazzino» in cima a Prodotti; assente con il magazzino spento. */
+function riquadroMagazzino() {
+  const m = T.mag.dati;
+  const testo = testoStatoMagazzino(m);
+  if (testo === null) return null;
+  const righe = m.stato === "pronto" ? (m.prodotti ?? []).filter((r) => r.rimaste !== null || r.proposta) : [];
+  const nonColl = testoNonCollegati(m.nonCollegati);
+  return h("section", { class: "mag", "aria-label": "Dal magazzino" },
+    h("strong", {}, "Dal magazzino"),
+    h("p", { class: "aiuto" }, testo),
+    ...righe.map((r) => {
+      const p = prodottoDi(r.prodottoId);
+      const occ = inVolo.occupata("mag-prop:" + r.prodottoId) || T.inCorso.has(r.prodottoId);
+      return h("div", { class: "mag-riga" },
+        h("div", { class: "nome" }, h("b", {}, r.nome), h("span", {}, testoRigaMagazzino(r, m.conta.quando))),
+        r.proposta && p
+          ? h("button", { class: "pill lime", disabled: occ, onclick: () => applicaProposta(r) }, testoProposta(r.proposta))
+          : null);
+    }),
+    m.legamiRotti > 0 ? h("p", { class: "aiuto" }, `${plurale(m.legamiRotti, "collegamento non vale", "collegamenti non valgono")} più: il prodotto del magazzino è spento o non c'è.`) : null,
+    nonColl
+      ? h("button", {
+        class: "pill chiara",
+        "aria-expanded": T.mag.aperto ? "true" : "false",
+        onclick: async () => {
+          T.mag.aperto = !T.mag.aperto;
+          disegna();
+          if (T.mag.aperto && !T.mag.elenco) {
+            await caricaElencoMagazzino();
+            if (T.tab === "prodotti" && !occupato(main)) disegna();
+          }
+        },
+      }, nonColl)
+      : null,
+    nonColl && T.mag.aperto ? elencoNonCollegati() : null,
+  );
+}
+
+/** Il tocco su una proposta: si cambia la disponibilità come sempre (salvaProdotto), poi si rilegge il suggerimento. */
+async function applicaProposta(r) {
+  const p = prodottoDi(r.prodottoId);
+  if (!p || !r.proposta) return;
+  const x = inVolo("mag-prop:" + r.prodottoId, async () => {
+    const disponibile = r.proposta === "disponibile";
+    await salvaProdotto(p, { disponibile }, disponibile ? `${p.nome}: di nuovo disponibile.` : `${p.nome}: finito per oggi.`);
+    await caricaMagazzino();
+  });
+  disegna();
+  await x;
+  if (T.tab === "prodotti" && !occupato(main)) disegna();
+}
+
+function elencoNonCollegati() {
+  const E = T.mag.elenco;
+  if (!E) return h("p", { class: "aiuto" }, "Un momento...");
+  // elenco non letto (o magazzino spento): non si dice «tutti collegati» su un elenco vuoto per forza
+  if (E.stato !== undefined && E.stato !== "pronto") {
+    const nonLetto = testoElencoNonLetto(E);
+    return nonLetto ? h("p", { class: "aiuto" }, nonLetto) : null;
+  }
+  const senzaLegame = E.prodotti.filter((u) => !u.magProdottoId);
+  if (senzaLegame.length === 0) return h("p", { class: "aiuto" }, "Tutti i prodotti sono collegati.");
+  return h("div", { class: "mag-nc" }, ...senzaLegame.map((u) => {
+    const scelta = u.id in T.mag.scelte ? T.mag.scelte[u.id] : (u.suggerito ?? null);
+    const occ = inVolo.occupata("mag-col:" + u.id);
+    return h("div", { class: "mag-riga" },
+      h("label", { class: "nome", for: `nc-${u.id}` }, h("b", {}, u.nome)),
+      selezioneMagazzino(`nc-${u.id}`, scelta, (v) => { T.mag.scelte[u.id] = v; disegna(); }),
+      h("button", { class: "pill lime", disabled: scelta === null || occ, onclick: () => collega(u.id, scelta) }, "Collega"));
+  }));
+}
+
+/**
+ * L'elenco dei prodotti accesi del magazzino (solo nome e reparto). I numeri del magazzino sono interi: `valore` e il
+ * valore passato a `alCambio` sono numeri o null («Nessuno»), mai le stringhe del campo.
+ */
+function selezioneMagazzino(id, valore, alCambio) {
+  return h("select", { id, "aria-label": "Prodotto del magazzino", onchange: (e) => alCambio(idMagazzinoDaSelect(e.target.value)) },
+    h("option", { value: "", selected: valore === null }, "Nessuno"),
+    ...T.mag.elenco.magazzino.map((m) => h("option", { value: String(m.id), selected: m.id === valore }, m.reparto ? `${m.nome} · ${m.reparto}` : m.nome)));
+}
+
+/** «Collega» (o «Nessuno»: null): una richiesta per prodotto. */
+async function collega(prodottoId, magProdottoId) {
+  const x = inVolo("mag-col:" + prodottoId, async () => {
+    const r = await api.collegaMagazzino(prodottoId, magProdottoId ?? null);
+    if (!r.ok) return toast(r.errore);
+    toast(magProdottoId ? "Collegato al magazzino." : "Collegamento tolto.", "ok");
+    delete T.mag.scelte[prodottoId];
+    if (T.mod?.id === prodottoId) delete T.mod.mag;
+    await Promise.all([caricaMagazzino(), caricaElencoMagazzino(), caricaProdotti()]);
+  });
+  disegna();
+  await x;
+  if (T.tab === "prodotti" && !occupato(main)) disegna();
+}
+
+/** Nella scheda del prodotto: «Prodotto del magazzino». Assente con il magazzino spento. */
+function campoMagazzino(p) {
+  if (!magazzinoAttivo()) return null;
+  if (!T.mag.elenco) return h("div", { class: "mag-campo" }, h("p", { class: "aiuto" }, "Prodotto del magazzino: un momento..."));
+  const attuale = p.magProdottoId ?? null;
+  const valore = () => (T.mod.mag === undefined ? attuale : T.mod.mag);
+  const salva = h("button", { class: "pill lime", onclick: () => collega(p.id, valore()) }, "Salvi il collegamento");
+  const aggiorna = () => { salva.disabled = valore() === attuale || inVolo.occupata("mag-col:" + p.id); };
+  const sel = selezioneMagazzino(`mag-${p.id}`, valore(), (v) => { T.mod.mag = v; aggiorna(); });
+  aggiorna();
+  return h("div", { class: "mag-campo" },
+    h("label", { for: `mag-${p.id}`, class: "aiuto" }, "Prodotto del magazzino"),
+    h("div", { class: "fila" }, sel),
+    h("p", { class: "aiuto" }, "Serve solo a suggerire «finito» o «disponibile»: non cambia nulla da solo."),
+    h("div", { class: "bt" }, salva),
+  );
+}
+
+/** «In prima fila oggi» su ogni riquadro: una richiesta per prodotto; al 409 si vede il testo del server. */
+function levaPrimaFila(p) {
+  const occ = inVolo.occupata("mag-pf:" + p.id);
+  return h("div", { class: "riga-leva prima-fila" },
+    h("span", { id: `pf-${p.id}` }, "In prima fila oggi"),
+    h("button", {
+      class: p.primaFila ? "leva" : "leva no",
+      role: "switch",
+      "aria-checked": p.primaFila ? "true" : "false",
+      "aria-labelledby": `pf-${p.id}`,
+      disabled: occ,
+      onclick: () => primaFila(p),
+    }),
+  );
+}
+async function primaFila(p) {
+  const acceso = !p.primaFila;
+  const x = inVolo("mag-pf:" + p.id, async () => {
+    const r = await api.primaFila(p.id, acceso);
+    if (r.ok) {
+      const dentro = new Set(r.dati.primaFila);
+      const metti = (x) => ({ ...x, primaFila: dentro.has(x.id) });
+      T.prodotti = T.prodotti.map(metti);
+      if (T.prodottiTutti) T.prodottiTutti = T.prodottiTutti.map(metti);
+      T.pf = { accesi: dentro.size, massimo: T.pf?.massimo ?? 6 };
+    } else {
+      toast(r.errore);
+      if (r.stato === 409) await caricaProdotti(); // un altro banco ne ha già accesi 6: si rilegge
+    }
+  });
+  disegna();
+  await x;
+  if (T.tab === "prodotti" && !occupato(main)) disegna();
+}
+
+/** «Da smaltire» in Oggi: solo con almeno una proposta; il tocco prepara l'offerta, non la fa. */
+function riquadroDaSmaltire() {
+  const E = T.ecc;
+  if (!E || E.stato !== "pronto" || !(E.eccedenze?.length > 0)) return null;
+  return h("section", { class: "smaltire", "aria-label": "Da smaltire" },
+    h("strong", {}, "Da smaltire"),
+    ...E.eccedenze.map((e) => {
+      const scelta = T.eccScelta === e.magProdottoId && e.prodotti.length > 1;
+      return h("div", { class: "mag-riga" },
+        h("div", { class: "nome" }, h("b", {}, testoEccedenza(e))),
+        h("button", { class: "pill lime", onclick: () => preparaOfferta(e) }, "Prepara offerta"),
+        scelta
+          ? h("div", { class: "bt" }, ...e.prodotti.map((q) => h("button", { class: "pill chiara", onclick: () => apriOfferta(q.id) }, q.nome)))
+          : null);
+    }),
+  );
+}
+
+/** Con un solo prodotto collegato si apre il modulo dell'offerta; con più, prima la scelta. Nessuna offerta parte da qui. */
+function preparaOfferta(e) {
+  if (e.prodotti.length === 1) return apriOfferta(e.prodotti[0].id);
+  T.eccScelta = T.eccScelta === e.magProdottoId ? null : e.magProdottoId;
+  disegna();
+}
+/** Apre Prodotti con il modulo dell'offerta del prodotto, il prezzo vuoto: il prezzo lo scrive sempre Raffaele. */
+async function apriOfferta(prodottoId) {
+  T.eccScelta = null;
+  T.segProd = "tutti";
+  T.filtroProd = "";
+  await cambiaTab("prodotti");
+  const p = T.prodotti?.find((x) => x.id === prodottoId);
+  if (!p || p.prezzoCent === null) return;
+  T.mod = { ...statoModifica(p), offTesto: "" };
+  ridisegnaProdotti();
+  if (magazzinoAttivo() && !T.mag.elenco) caricaElencoMagazzino().then(() => { if (T.tab === "prodotti" && !occupato(main)) disegna(); });
+  main.querySelector(".offerta-box")?.scrollIntoView?.({ block: "center" });
 }
 
 // ------------------------------------------------------------------ Vendere
@@ -2165,6 +2494,36 @@ function ridisegnaClienti() {
   if (T.tab === "clienti" && !occupato(main)) disegna();
 }
 
+/** Apre la chat col messaggio pronto: lo rilegge e lo manda Raffaele dal suo telefono, nulla parte da qui. */
+function tastoWhatsAppSparito(nome, telefono) {
+  const link = linkWhatsApp(telefono, testoWhatsAppSparito(nome));
+  return link ? h("a", { class: "cor", href: link, target: "_blank", rel: "noopener noreferrer" }, "Scrivi su WhatsApp") : null;
+}
+
+/** «Segna contattato»: il cliente va in fondo all'elenco, grigio, e non conta per 30 giorni. */
+function tastoContattato(id) {
+  return h("button", { class: "cor", disabled: inVolo.occupata("contatto:" + id), onclick: () => segnaContattato(id) }, "Segna contattato");
+}
+
+async function segnaContattato(id) {
+  const C = T.cli;
+  if (inVolo.occupata("contatto:" + id)) return;
+  const x = inVolo("contatto:" + id, () => api.segnaContattato(id));
+  ridisegnaClienti();
+  const r = await x;
+  if (!r.ok) {
+    toast(r.errore);
+    return ridisegnaClienti();
+  }
+  const era = C.spariti?.find((c) => c.id === id);
+  // «Oggi» conta solo i non contattati: il numero scende subito, senza aspettare la rilettura
+  if (era && !era.contattatoDiRecente && typeof T.oggi?.spariti === "number" && T.oggi.spariti > 0) T.oggi.spariti -= 1;
+  if (C.scheda && C.scelto?.id === id) C.scheda = { ...C.scheda, contattatoIl: r.dati.contattatoIl };
+  toast("Segnato come contattato.", "ok");
+  await caricaSpariti();
+  ridisegnaClienti();
+}
+
 function panSpariti() {
   const C = T.cli;
   const v = C.spariti;
@@ -2178,16 +2537,22 @@ function panSpariti() {
   else if (v.length === 0) corpo = h("p", { class: "vuoto-msg" }, "Nessun cliente abituale manca da troppo.");
   else {
     corpo = v.map((c) =>
-      h("article", { class: "vr sparito" },
-        h("div", { class: "dati" }, h("p", {}, h("b", {}, c.nome)), h("p", { class: "sotto" }, testoSparito(c))),
-        h("div", { class: "az" }, h("button", { class: "cor", onclick: () => apriCliente(c) }, "Scheda")),
+      h("article", { class: c.contattatoDiRecente ? "vr sparito contattato" : "vr sparito" },
+        h("div", { class: "dati" },
+          h("p", {}, h("b", {}, c.nome)),
+          h("p", { class: "sotto" }, testoSparito(c)),
+          c.contattatoDiRecente ? h("p", { class: "sotto" }, testoContattato(c.contattatoIl)) : null),
+        h("div", { class: "az" },
+          h("button", { class: "cor", onclick: () => apriCliente(c) }, "Scheda"),
+          tastoWhatsAppSparito(c.nome, c.telefono),
+          c.contattatoDiRecente ? null : tastoContattato(c.id)),
       )
     );
   }
   return h("div", { class: "pan", role: "region", "aria-label": "Non ordinano da un po'" },
-    titoloPan("Non ordinano da un po'", v?.length ?? 0),
+    titoloPan("Non ordinano da un po'", v ? v.filter((c) => !c.contattatoDiRecente).length : 0),
     corpo,
-    h("p", { class: "spiega" }, "Clienti abituali spariti: decide lei se chiamarli o mandare un codice sconto."),
+    h("p", { class: "spiega" }, "Clienti abituali spariti: decide lei se scrivere, chiamare o mandare un codice sconto. Il messaggio di WhatsApp lo rilegge e lo manda lei."),
   );
 }
 
@@ -2284,12 +2649,16 @@ function panScheda(c) {
       numero("Spesa media", typeof st.spesaMediaCent === "number" ? formatoPrezzo(st.spesaMediaCent) : "—"),
       s.livello ? numero("Livello", s.livello.nome) : null,
     ),
+    testoPreferenze(s.preferenze) ? h("p", { class: "sotto preferenze" }, testoPreferenze(s.preferenze)) : null,
     h("h4", {}, "Compra sempre"),
     chips(st.sempre, "Servono almeno due ordini per dirlo."),
     h("h4", {}, "Preferiti"),
     chips(s.preferiti, "Nessun preferito."),
     h("h4", {}, "Spesa fissa"),
     h("p", { class: "fissa" }, testoSpesaFissa(s.spesaFissa) ?? "Nessuna spesa fissa."),
+    h("h4", {}, "Contatto"),
+    h("p", { class: "fissa" }, testoContattato(s.contattatoIl) ?? "Non l'ha ancora contattato dal banco."),
+    h("div", { class: "az" }, tastoWhatsAppSparito(c.nome, c.telefono), tastoContattato(c.id)),
     h("h4", {}, h("label", { for: "nota-banco" }, "Nota del banco")),
     h("div", { class: "campo-t" },
       h("textarea", {
@@ -3722,7 +4091,7 @@ async function avviaTitolare() {
   }
   disegna();
   if (T.evidenzia) scorriAllEvidenziato();
-  Promise.all([caricaOrdini(), caricaProposte(), caricaAvviso(), caricaNegozio()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
+  Promise.all([caricaOrdini(), caricaProposte(), caricaEccedenze(), caricaAvviso(), caricaNegozio()]).then(() => { if (!T.prep && !occupato(main)) disegna(); });
   // T.oggi c'è già (letto da avvia o entraNegozio prima di arrivare qui): caricaProposte sa se chiedere l'elenco
   giro ??= setInterval(async () => {
     if (T.prep || T.conferma || T.verifica || T.mod || T.avviso.conferma || occupato(main) || document.hidden || decidendo()) return;

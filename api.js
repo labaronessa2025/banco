@@ -203,6 +203,21 @@ export function crea({ base, chiave, negozio, fetch }) {
     notaCliente: (id, nota) => chiama("POST", "/t/cliente/nota", { id, nota }),
     /** «Non ordinano da un po'»: al più 30 clienti abituali, dal più lontano. */
     spariti: () => chiama("GET", "/t/clienti/spariti"),
+    /** «Segna contattato» (blocco 6): il titolare ha scritto al cliente; il server segna oggi, nessun messaggio parte. @param {string} id */
+    segnaContattato: (id) => chiama("POST", "/t/cliente/contattato", { id }),
+    /** «Numeri»: il tratto attuale e quello prima, solo ordini dell'app. @param {"settimana" | "mese"} periodo */
+    numeri: (periodo) => chiama("GET", "/t/numeri?" + new URLSearchParams({ periodo })),
+    // ---- magazzino come suggerimento, eccedenze e «In prima fila oggi» (blocco 6)
+    /** Conta chiusa del magazzino e proposte per i prodotti collegati (solo Galatina; altrove `spento`). */
+    magazzino: () => chiama("GET", "/t/magazzino"),
+    /** Prodotti del magazzino (solo nome e reparto) e prodotti dell'app con il suggerito, per i collegamenti. */
+    magazzinoProdotti: () => chiama("GET", "/t/magazzino/prodotti"),
+    /** Collega un prodotto dell'app a uno del magazzino; `null` toglie il collegamento. @param {string} prodottoId @param {number | null} magProdottoId */
+    collegaMagazzino: (prodottoId, magProdottoId) => chiama("POST", "/t/magazzino/legame", { prodottoId, magProdottoId }),
+    /** «Da smaltire»: al più 3 proposte, mai un'offerta già fatta. */
+    eccedenze: () => chiama("GET", "/t/eccedenze"),
+    /** «In prima fila oggi» acceso o spento (al più 6). @param {string} prodottoId @param {boolean} acceso */
+    primaFila: (prodottoId, acceso) => chiama("POST", "/t/prima-fila", { prodottoId, acceso }),
     // ---- preparazione (dipendente e titolare)
     daPreparare: () => chiama("GET", "/p/ordini"),
     /** @param {{ ordine: string; riga: number; esito: string; qtaRealeMilli?: number; sostitutoId?: string }} corpo */
@@ -1646,4 +1661,198 @@ export function testoPrenotato(o) {
   if (o.preventivoId) return "Preventivo";
   if (o.spesaFissaId) return "Spesa fissa";
   return "Prenotato";
+}
+
+// ------------------------------------------------------------------ magazzino, eccedenze, prima fila (blocco 6)
+const mezzeCasseTesto = (/** @type {number} */ n) => (n === 1 ? "1 mezza cassa" : `${n} mezze casse`);
+const casseTesto = (/** @type {number} */ n) => (n === 1 ? "1 cassa" : `${n} casse`);
+const ORA_ROMA = new Intl.DateTimeFormat("it-IT", { timeZone: "Europe/Rome", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+/**
+ * La riga sotto «Dal magazzino»: `null` con il magazzino spento (nessun riquadro), altrimenti il testo dello stato. Le
+ * quantità sono sempre mezze casse o casse, mai kg.
+ * @param {{ stato: string; conta?: { chiusaAlle: string | null; quando: string } | null; ultima?: string | null } | null | undefined} m
+ * @returns {string | null}
+ */
+export function testoStatoMagazzino(m) {
+  if (!m || m.stato === "spento") return null;
+  if (m.stato === "non_leggibile") return "Il magazzino non si legge in questo momento.";
+  if (m.stato === "pronto" && m.conta) {
+    const quando = String(m.conta.quando).toLowerCase();
+    const chiusa = m.conta.chiusaAlle ? new Date(m.conta.chiusaAlle) : null;
+    // senza orario (o con un orario illeggibile) la riga resta, senza «chiusa alle»
+    if (!chiusa || Number.isNaN(chiusa.getTime())) return `Conta di ${quando}`;
+    return `Conta di ${quando}, chiusa alle ${ORA_ROMA.format(chiusa)}`;
+  }
+  const d = /^\d{4}-(\d{2})-(\d{2})$/.exec(m.ultima ?? "");
+  return `Il magazzino non ha una conta chiusa recente: nessun suggerimento. ${d ? `L'ultima è del ${d[2]}/${d[1]}.` : "Non ci sono conte chiuse."}`;
+}
+
+/**
+ * Il testo al posto dell'elenco dei prodotti da collegare quando il server non l'ha dato: il magazzino che non si legge lo
+ * dice (mai «Tutti i prodotti sono collegati»), spento non dice nulla; con l'elenco vero → null.
+ * @param {{ stato?: string } | null | undefined} elenco @returns {string | null}
+ */
+export function testoElencoNonLetto(elenco) {
+  if (elenco?.stato === "non_leggibile") return "Il magazzino non si legge in questo momento.";
+  return null;
+}
+
+/**
+ * Una riga di «Dal magazzino»: «Ieri sera: 3 mezze casse · in arrivo oggi: 2 casse». Le parti vuote si omettono.
+ * @param {{ rimaste: number | null; arrivateMezze?: number; inConsegnaCasse?: number }} r
+ * @param {string} quando l'etichetta della conta come la manda il server («Ieri sera»)
+ */
+export function testoRigaMagazzino(r, quando) {
+  const parti = [];
+  if (r.rimaste !== null && r.rimaste !== undefined) parti.push(mezzeCasseTesto(r.rimaste));
+  if ((r.arrivateMezze ?? 0) > 0) parti.push(`${r.arrivateMezze === 1 ? "arrivata" : "arrivate"} oggi: ${mezzeCasseTesto(r.arrivateMezze ?? 0)}`);
+  if ((r.inConsegnaCasse ?? 0) > 0) parti.push(`in arrivo oggi: ${casseTesto(r.inConsegnaCasse ?? 0)}`);
+  return `${quando}: ${parti.length ? parti.join(" · ") : "quantità non letta"}`;
+}
+
+/** Il tasto della proposta del magazzino; la decisione resta del titolare. @param {string | null | undefined} p */
+export function testoProposta(p) {
+  if (p === "finito") return "Segnare finito?";
+  if (p === "disponibile") return "Rimettere disponibile?";
+  return null;
+}
+
+/** «12 prodotti dell'app non sono collegati al magazzino»; nessuno (o dato mancante) → null. @param {number | null | undefined} n */
+export function testoNonCollegati(n) {
+  if (!n || n < 1) return null;
+  return n === 1 ? "1 prodotto dell'app non è collegato al magazzino" : `${n} prodotti dell'app non sono collegati al magazzino`;
+}
+
+/** «3 di 6» @param {number} accesi @param {number} massimo */
+export const contoPrimaFila = (accesi, massimo) => `${accesi} di ${massimo}`;
+
+/** «Cachi · 3 mezze casse oltre il livello pieno» @param {{ magNome: string; motivo: string; mezze?: number; prodotti?: unknown[] }} e */
+export const testoEccedenza = (e) => `${e.magNome} · ${e.motivo}`;
+
+/**
+ * Il valore di un `<select>` del magazzino (sempre testo) come lo vuole il server: l'id intero positivo del prodotto del
+ * magazzino, oppure null per «Nessuno» (vuoto o non valido).
+ * @param {unknown} v
+ * @returns {number | null}
+ */
+export function idMagazzinoDaSelect(v) {
+  const t = String(v ?? "").trim();
+  if (!/^\d+$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+// ------------------------------------------------------------------ clienti spariti, scheda e Numeri (blocco 6)
+
+/** La riga di «Oggi»: «4 clienti abituali non ordinano da un po'»; nessuno (o dato mancante) → null. @param {number | null | undefined} n */
+export function testoSpariti(n) {
+  if (!n || n < 1) return null;
+  return n === 1 ? "1 cliente abituale non ordina da un po'" : `${n} clienti abituali non ordinano da un po'`;
+}
+
+/** Il messaggio pronto da rivedere (Lei, nessuna offerta né prezzo): lo manda Raffaele dal suo telefono. @param {string} nome */
+export function testoWhatsAppSparito(nome) {
+  const saluto = String(nome ?? "").trim().split(/\s+/)[0] || String(nome ?? "").trim(); // il nome di battesimo; senza, quello che c'è
+  return `Buongiorno ${saluto}, è da un po' che non ci sentiamo. Se Le serve qualcosa, può ordinare dall'app o rispondere qui.\nLa Baronessa, Galatina`;
+}
+
+/** Apre la chat con il testo già scritto (mai un invio); senza cifre nel telefono → null. @param {string | null | undefined} telefono @param {string} testo */
+export function linkWhatsApp(telefono, testo) {
+  const cifre = String(telefono ?? "").replace(/\D/g, "");
+  return cifre ? `https://wa.me/${cifre}?text=${encodeURIComponent(testo)}` : null;
+}
+
+/** «Contattato il 12/12» da una data AAAA-MM-GG; senza data → null. @param {string | null | undefined} data */
+export function testoContattato(data) {
+  const d = /^\d{4}-(\d{2})-(\d{2})$/.exec(data ?? "");
+  return d ? `Contattato il ${d[2]}/${d[1]}` : null;
+}
+
+/**
+ * Le abitudini del cliente nella scheda: «Di solito consegna, la mattina · offerte spente».
+ * @param {{ modalita: "consegna" | "ritiro" | null; fascia: "mattina" | "pomeriggio" | null; offerte: boolean } | null | undefined} p
+ */
+export function testoPreferenze(p) {
+  if (!p) return null;
+  const fascia = p.fascia === "mattina" ? "la mattina" : p.fascia === "pomeriggio" ? "il pomeriggio" : null;
+  const abitudine = p.modalita || fascia ? `Di solito ${[p.modalita, fascia].filter(Boolean).join(", ")}` : "Ancora nessuna abitudine";
+  return `${abitudine} · offerte ${p.offerte ? "accese" : "spente"}`;
+}
+
+/**
+ * Il confronto con il periodo prima: «+3», «−2» (segno meno vero), «=» se uguale, «nuovo» se prima non c'era nulla, «—» se
+ * ora manca il dato. `formato` scrive l'ammontare (soldi).
+ * @param {number | null | undefined} attuale @param {number | null | undefined} prima @param {(n: number) => string} [formato]
+ * @returns {{ testo: string; verso: "su" | "giu" | "pari" }}
+ */
+export function differenza(attuale, prima, formato = String) {
+  if (typeof attuale !== "number") return { testo: "\u2014", verso: "pari" };
+  if (typeof prima !== "number" || (prima === 0 && attuale > 0)) return { testo: "nuovo", verso: "su" };
+  const d = attuale - prima;
+  if (d === 0) return { testo: "=", verso: "pari" };
+  return d > 0 ? { testo: `+${formato(d)}`, verso: "su" } : { testo: `\u2212${formato(-d)}`, verso: "giu" };
+}
+
+/** @typedef {{ da: string; a: string; ordini: number; incassatoCent: number; spesaMediaCent: number | null; stimati: number; clienti: number; clientiNuovi: number; consegne: number; ritiri: number; annullati: number; scontiCent: number }} TrattoNumeri */
+
+const spesaMediaTesto = (/** @type {TrattoNumeri} */ n) =>
+  typeof n.spesaMediaCent !== "number" ? "\u2014" : n.stimati > 0 ? `${formatoPrezzo(n.spesaMediaCent)} (stimata su ${n.stimati})` : formatoPrezzo(n.spesaMediaCent);
+
+/** Le voci di «Numeri» di un tratto, nell'ordine della pagina. @param {TrattoNumeri} n @returns {[string, string][]} */
+export function righeNumeri(n) {
+  return [
+    ["Ordini", String(n.ordini)],
+    ["Incassato", formatoPrezzo(n.incassatoCent)],
+    ["Spesa media", spesaMediaTesto(n)],
+    ["Clienti che hanno ordinato", String(n.clienti)],
+    ["Clienti nuovi", String(n.clientiNuovi)],
+    ["Consegne / ritiri", `${n.consegne} / ${n.ritiri}`],
+    ["Annullati", String(n.annullati)],
+    ["Sconti concessi", formatoPrezzo(n.scontiCent)],
+  ];
+}
+
+/**
+ * Il verso (colore) di una differenza secondo la voce: di norma «su» è bene; per «Annullati» è invertito; per «Sconti concessi» è neutro.
+ * @param {string} etichetta @param {"su" | "giu" | "pari"} verso @returns {"su" | "giu" | "pari"}
+ */
+export function versoDellaVoce(etichetta, verso) {
+  if (etichetta === "Sconti concessi") return "pari";
+  if (etichetta === "Annullati") return verso === "su" ? "giu" : verso === "giu" ? "su" : "pari";
+  return verso;
+}
+
+/**
+ * Per ogni voce: il valore di ora, quello del periodo prima e la differenza (consegne e ritiri in una riga, con le due).
+ * @param {TrattoNumeri} attuale @param {TrattoNumeri} prima
+ * @returns {{ etichetta: string; attuale: string; prima: string; diff: { testo: string; verso: "su" | "giu" | "pari" } }[]}
+ */
+export function confrontoNumeri(attuale, prima) {
+  const ora = righeNumeri(attuale);
+  const pre = righeNumeri(prima);
+  /** @type {Record<string, { testo: string; verso: "su" | "giu" | "pari" }>} */
+  const diff = {
+    "Ordini": differenza(attuale.ordini, prima.ordini),
+    "Incassato": differenza(attuale.incassatoCent, prima.incassatoCent, formatoPrezzo),
+    "Spesa media": differenza(attuale.spesaMediaCent, prima.spesaMediaCent, formatoPrezzo),
+    "Clienti che hanno ordinato": differenza(attuale.clienti, prima.clienti),
+    "Clienti nuovi": differenza(attuale.clientiNuovi, prima.clientiNuovi),
+    "Annullati": differenza(attuale.annullati, prima.annullati),
+    "Sconti concessi": differenza(attuale.scontiCent, prima.scontiCent, formatoPrezzo),
+  };
+  // il colore dice se è una buona notizia: più annullati è un male, gli sconti non sono né bene né male
+  diff["Annullati"] = { ...diff["Annullati"], verso: versoDellaVoce("Annullati", diff["Annullati"].verso) };
+  diff["Sconti concessi"] = { ...diff["Sconti concessi"], verso: versoDellaVoce("Sconti concessi", diff["Sconti concessi"].verso) };
+  const dc = differenza(attuale.consegne, prima.consegne);
+  const dr = differenza(attuale.ritiri, prima.ritiri);
+  const somma = attuale.consegne + attuale.ritiri - (prima.consegne + prima.ritiri);
+  diff["Consegne / ritiri"] = { testo: `${dc.testo} / ${dr.testo}`, verso: somma > 0 ? "su" : somma < 0 ? "giu" : "pari" };
+  return ora.map(([etichetta, valore], i) => ({ etichetta, attuale: valore, prima: pre[i][1], diff: diff[etichetta] }));
+}
+
+/** Il tratto in date: «14/12 – 20/12», o solo «20/12» se è un giorno. @param {{ da: string; a: string }} t */
+export function testoTratto(t) {
+  const gm = (/** @type {string} */ d) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+  return t.da === t.a ? gm(t.da) : `${gm(t.da)} \u2013 ${gm(t.a)}`;
 }

@@ -579,3 +579,45 @@ body:has(.zoom) .tab{display:none}
 .ven .sparito .az{margin-top:0;flex:none}
 .voce.aggiunta{box-shadow:inset 4px 0 0 var(--arancio),0 8px 20px #123f2014}
 .dett li em.aggiunta{display:inline-block;background:#fff1e6;color:#a54b12;border-radius:8px;padding:1px 7px;margin-top:4px}
+
+/* blocco 6: Dal magazzino, Da smaltire, In prima fila oggi */
+.mag,.smaltire{background:#fff;border-radius:20px;padding:12px;box-shadow:0 8px 20px #123f2014;display:flex;flex-direction:column;gap:8px}
+.smaltire{background:linear-gradient(160deg,#fff4ea,#fde3d0)}
+.mag>strong,.smaltire>strong{font:800 16px Bricolage;color:var(--verde)}
+.mag-riga{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mag-riga .nome{min-width:0;flex:1}
+.mag-riga .nome b{display:block;font:700 14px/1.2 Figtree}
+.mag-riga .nome span{display:block;font:500 12px/1.3 Figtree;color:var(--muto)}
+.mag-riga select,.mag-campo select{flex:1;min-width:0;border:1px solid #d5ddc6;border-radius:12px;padding:8px;font:500 13px Figtree;background:#fff}
+.mag .pill,.smaltire .pill{padding:8px 14px;font-size:13px}
+.mag-nc{display:flex;flex-direction:column;gap:8px;border-top:1px dashed #e3e9d8;padding-top:8px}
+.mag-campo{display:flex;flex-direction:column;gap:6px;border-top:1px dashed #e3e9d8;padding-top:8px}
+.riga-leva.prima-fila{border-top:1px dashed #e3e9d8;padding-top:8px;margin-top:4px}
+.conto-pf{margin:0 2px}
+
+/* blocco 6: clienti spariti, preferenze e Numeri */
+.tes .az a{padding:9px 12px;border-radius:10px;font:700 13px Figtree;min-height:40px;display:inline-flex;align-items:center}
+.tes .az a.cor{background:var(--carta);color:var(--inch)}
+.ven .sparito{flex-direction:column;align-items:stretch;gap:6px}
+.ven .sparito .az{margin-top:4px}
+.ven .sparito.contattato{opacity:.55}
+.scheda-cli .preferenze{margin-top:8px}
+.scheda-cli .az{display:flex;flex-wrap:wrap;gap:8px;margin-top:6px}
+.numeri-pan .seg{display:flex;gap:6px;margin-bottom:12px}
+.numeri-pan .seg button{flex:1;padding:10px 8px;border-radius:999px;background:var(--carta);font:700 13px Figtree;text-align:center;color:var(--bosco)}
+.numeri-pan .seg button.on{background:var(--verde);color:#fff}
+.numeri-pan .avviso-num{background:#fff1e6;color:#8a4310;border-radius:12px;padding:9px 12px;font:600 13px/1.4 Figtree;margin-bottom:8px}
+.numeri-pan .num-righe{display:flex;flex-direction:column;margin-top:8px}
+.numeri-pan .num-riga{display:grid;grid-template-columns:1fr auto auto;align-items:baseline;gap:2px 10px;padding:10px 0;border-top:1px solid #0000001a}
+.numeri-pan .num-riga:first-child{border-top:0}
+.numeri-pan .num-riga .et{font:700 11px Figtree;letter-spacing:.06em;text-transform:uppercase;color:var(--muto)}
+.numeri-pan .num-riga b{font:800 18px/1.2 Bricolage;color:var(--inch);text-align:right;overflow-wrap:anywhere}
+.numeri-pan .num-riga .dif{font:800 12.5px Figtree;border-radius:999px;padding:2px 9px;min-width:44px;text-align:center;background:var(--carta);color:var(--muto)}
+.numeri-pan .num-riga .dif.su{background:#e8f4cc;color:#3f6b0f}
+.numeri-pan .num-riga .dif.giu{background:#fde3d0;color:#a54b12}
+.numeri-pan .num-riga small{grid-column:1/-1;font:500 12px Figtree;color:var(--muto)}
+.numeri-pan h4{font:800 12px Figtree;letter-spacing:.08em;text-transform:uppercase;color:var(--muto);margin:16px 0 6px}
+.numeri-pan .piu-ordinati{list-style:none;display:flex;flex-direction:column}
+.numeri-pan .piu-ordinati li{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #0000001a;font:500 14px Figtree}
+.numeri-pan .piu-ordinati li:first-child{border-top:0}
+.smaltire .mag-riga .nome b{color:var(--inch)}
