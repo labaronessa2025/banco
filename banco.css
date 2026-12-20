@@ -146,6 +146,7 @@ body.con-negozi #sovra{top:calc(70px + var(--alto))}
 .stato-et{display:inline-block;font:700 11px Figtree;border-radius:8px;padding:3px 8px;margin-top:9px;background:var(--carta);color:var(--verde)}
 .stato-et.giallo{background:#fff4ea;color:#c2470f}
 .stato-et.grigio{background:#eceee8;color:var(--muto)}
+.stato-et.prova-apple{background:#b42318;color:#fff;margin-right:6px}
 /* «numero da verificare» (profilo provvisorio): sotto il nome nell'elenco clienti e nella scheda, sopra le righe nel dettaglio */
 .cl .stato-et.da-verificare{font:700 11px Figtree;color:#c2470f;margin-top:4px;align-self:flex-start}
 .cli .stato-et.da-verificare{opacity:1;margin-top:6px}

@@ -845,6 +845,15 @@ export function numeroDaVerificareTesto(x) {
   return x && (x.numeroDaVerificare === true || x.daVerificare === true) ? "numero da verificare" : null;
 }
 
+/**
+ * Etichetta degli ordini, dei clienti, dei regali e dei preventivi di prova della revisione Apple (blocco 7): stesso testo
+ * degli avvisi del server (`PROVA_APPLE` di _shared/testi.ts). Null per tutto il resto.
+ */
+export const PROVA_APPLE = "PROVA APPLE: non preparare";
+export function provaAppleTesto(x) {
+  return x && x.prova === true ? PROVA_APPLE : null;
+}
+
 /** Il codice per cambio telefono si dà solo dal profilo vero: su un provvisorio il server risponde 409, quindi il pulsante non c'è. */
 export function puoDareCodice(c) {
   return !(c && c.daVerificare === true);

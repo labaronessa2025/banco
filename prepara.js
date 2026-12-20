@@ -14,6 +14,7 @@ import {
   righeTessera,
   statoNotifiche,
   numeroDaVerificareTesto,
+  provaAppleTesto,
 } from "./api.js";
 
 // ------------------------------------------------------------------ attrezzi DOM (usati anche da banco.js)
@@ -414,6 +415,7 @@ export function apriPreparazione(ctx, ordine, azioni) {
       testa("Prepara", azioni.indietro, h("span", { class: "indietro vetro", style: "width:auto;padding:0 13px;border-radius:99px;font:700 12px Figtree" }, `n. ${o.numero}`)),
       h("section", { class: "avanz entra" },
         h("strong", {}, `${o.nome} · ${o.modalita === "ritiro" ? "ritiro" : "consegna"} ${o.fascia}`),
+        provaAppleTesto(o) ? h("span", { class: "stato-et prova-apple" }, provaAppleTesto(o)) : null,
         numeroDaVerificareTesto(o) ? h("span", {}, numeroDaVerificareTesto(o)) : null,
         h("span", {}, `${pronte} su ${plurale(o.righe.length, "prodotto", "prodotti")} ${o.righe.length === 1 ? "fatto" : "fatti"}`),
         h("div", { class: "barra", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(perc) }, h("i", { style: `width:${perc}%` })),
@@ -670,10 +672,12 @@ export function apriPreparazione(ctx, ordine, azioni) {
 /**
  * L'ordine della notifica fra quelli da preparare oggi. Se non c'è (per esempio un ordine per domani, che il dipendente
  * vede solo quel giorno, o uno già preparato) il testo dice com'è, senza far credere che sia sparito.
- * @param {{ id: string }[]} ordini @param {string} id
+ * @param {{ id: string; prova?: boolean }[]} ordini @param {string} id
  */
 export function ordineDaAprireDipendente(ordini, id) {
   const ordine = ordini.find((x) => x.id === id) ?? null;
+  // l'ordine di prova della revisione Apple (blocco 7) non si apre in preparazione dalla notifica
+  if (ordine?.prova === true) return { ordine: null, avviso: "Ordine di prova di Apple: non si prepara." };
   return { ordine, avviso: ordine ? null : "Questo ordine non è da preparare oggi." };
 }
 
@@ -725,12 +729,14 @@ export function avviaDipendente(ctx, primi, daAprire = null) {
                 riquadroOra(o),
                 h("div", { class: "chi" }, h("strong", {}, o.nome), h("span", {}, modalitaTesto(o))),
               ),
+              provaAppleTesto(o) ? h("span", { class: "stato-et prova-apple" }, provaAppleTesto(o)) : null,
               numeroDaVerificareTesto(o) ? h("span", { class: "stato-et giallo da-verificare" }, numeroDaVerificareTesto(o)) : null,
               h("p", { class: "info" }, quandoTesto(o, oggi)),
               o.note ? h("p", { class: "nota" }, o.note) : null,
               righeTessera(o).omaggio ? h("p", { class: "nota omaggio" }, righeTessera(o).omaggio) : null,
               o.stato === "in_preparazione" ? h("span", { class: "stato-et giallo" }, "In preparazione") : null,
-              h("div", { class: "az" }, h("button", { class: "pill scura", onclick: () => entra(o) }, "Prepara")),
+              // l'ordine di prova della revisione Apple non si prepara (blocco 7)
+              o.prova === true ? null : h("div", { class: "az" }, h("button", { class: "pill scura", onclick: () => entra(o) }, "Prepara")),
             )
           ),
           ctx.esci ? h("button", { class: "pill esci", onclick: () => ctx.esci() }, "Esci da questo telefono") : null,

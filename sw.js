@@ -12,8 +12,9 @@
 // «Non ordinano da un po'», «Prenotati» in Ordini e la scritta «aggiunta» sulle righe aggiunte (Task 23).
 // banco-v7: blocco 6, «Dal magazzino» e «Da smaltire» (suggerimenti), collegamento ai prodotti del magazzino e «In prima fila
 // oggi» (20/12/2026).
+// banco-v8: blocco 7, etichetta «PROVA APPLE: non preparare» sugli ordini, i clienti, i regali e i preventivi di prova.
 // deno-lint-ignore no-unused-vars
-const VERSIONE = "banco-v7";
+const VERSIONE = "banco-v8";
 const ICONA = "img/icona-192.png";
 const TITOLO_RIPIEGO = "Nuovo ordine";
 

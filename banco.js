@@ -42,6 +42,7 @@ import {
   negozioIniziale,
   nomeBreve,
   numeroDaVerificareTesto,
+  provaAppleTesto,
   offertaToltaTesto,
   puoDareCodice,
   puoVerificare,
@@ -1117,6 +1118,7 @@ function schedaPrenotato(o) {
     ),
     h("p", { class: "info" }, info.join(" · ")),
     o.note ? h("p", { class: "nota a-capo" }, o.note) : null,
+    etichettaProva(o),
     h("span", { class: "stato-et giallo" }, testoPrenotato(o)),
     o.incassatoAlle ? h("span", { class: "stato-et", style: "margin-left:6px" }, `Pagato ${o.incassoMetodo === "pos" ? "con POS" : "in contanti"}`) : null,
     h("div", { class: "az" },
@@ -1140,10 +1142,19 @@ function schedaPrenotato(o) {
   );
 }
 
-/** Etichetta «numero da verificare» (ordini e clienti provvisori); null se il profilo è vero. */
+/**
+ * Etichette del profilo: «PROVA APPLE: non preparare» (ordini e clienti di prova della revisione Apple, blocco 7) e «numero
+ * da verificare» (ordini e clienti provvisori); niente per un profilo vero.
+ */
 function etichettaDaVerificare(x) {
   const t = numeroDaVerificareTesto(x);
-  return t ? h("span", { class: "stato-et giallo da-verificare" }, t) : null;
+  return [etichettaProva(x), t ? h("span", { class: "stato-et giallo da-verificare" }, t) : null];
+}
+
+/** «PROVA APPLE: non preparare» su ordini, clienti, regali e preventivi di prova; null altrimenti. */
+function etichettaProva(x) {
+  const t = provaAppleTesto(x);
+  return t ? h("span", { class: "stato-et prova-apple" }, t) : null;
 }
 
 /** Etichetta dello stato di un ordine, come la vede il titolare. */
@@ -1208,7 +1219,8 @@ function schedaOrdine(o) {
 
   const az = [];
   const tasto = (testo, cls, fn) => h("button", { class: `pill ${cls}`, disabled: occupatoQui, onclick: fn }, testo);
-  if (DA_PREPARARE.includes(o.stato)) az.push(tasto("Prepara", "scura", () => prepara(o)));
+  // l'ordine di prova della revisione Apple non si prepara (blocco 7): resta solo «Annulla»
+  if (DA_PREPARARE.includes(o.stato) && o.prova !== true) az.push(tasto("Prepara", "scura", () => prepara(o)));
   if (o.stato === "pronto" && o.modalita === "consegna") az.push(tasto("Parte", "scura", () => azione(o, () => api.stato(o.id, "in_consegna"), `Ordine n. ${o.numero} in consegna.`)));
   if (o.stato === "pronto" && o.modalita === "ritiro") az.push(tasto("Ritirato", "scura", () => azione(o, () => api.stato(o.id, "consegnato"), `Ordine n. ${o.numero} ritirato.`)));
   if (o.stato === "in_consegna") az.push(tasto("Consegnato", "scura", () => azione(o, () => api.stato(o.id, "consegnato"), `Ordine n. ${o.numero} consegnato.`)));
@@ -2103,6 +2115,7 @@ function schedaRegalo(r) {
   return h("article", { class: "vr" },
     h("div", { class: "dati" },
       h("p", {}, h("b", {}, t.titolo)),
+      etichettaProva(r),
       h("p", { class: "sotto" }, t.riga),
       h("p", { class: "sotto" }, `Da incassare ${formatoPrezzo(r.totaleCent)}${t.entro ? ` · ${t.entro}` : ""}`),
       V.paga === r.id
@@ -2110,7 +2123,8 @@ function schedaRegalo(r) {
           h("span", { class: "aiuto" }, "Come ha pagato?"),
           metodo("contanti", "Contanti"), metodo("pos", "POS"),
           h("button", { class: "cor", disabled: occ, onclick: () => { V.paga = null; disegna(); } }, "Annulli"))
-        : h("div", { class: "az" },
+        // il regalo di prova della revisione Apple non si sblocca (il server risponde 409): nessun pulsante
+        : r.prova === true ? null : h("div", { class: "az" },
           h("button", { class: "si", disabled: occ, onclick: () => { V.paga = r.id; disegna(); } }, "Pagato: sblocca")),
     ),
   );
@@ -2158,6 +2172,7 @@ function schedaPreventivo(p) {
   return h("article", { class: "vr" },
     h("div", { class: "dati" },
       h("p", {}, h("b", {}, t.titolo)),
+      etichettaProva(p),
       h("p", { class: "sotto" }, t.riga),
       p.stato === "modifica" ? h("p", { class: "chips" }, h("span", { class: "mot" }, "Chiede una modifica")) : null,
       p.stato === "risposto" && p.prezzoCent !== null ? h("p", { class: "sotto" }, `Risposto: ${formatoPrezzo(p.prezzoCent)}`) : null,
